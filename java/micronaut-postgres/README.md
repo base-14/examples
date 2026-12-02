@@ -10,7 +10,7 @@ Articles CRUD API with distributed tracing, structured logging, and custom metri
    `opentelemetry-bom` 1.65.0) alongside `micronaut-data-hibernate-jpa` and `micronaut-jdbc-hikari`.
    The agent itself is not a build dependency.
 2. Attach the agent at startup. Each service's `Dockerfile` downloads `opentelemetry-javaagent.jar`
-   (2.33.1) and sets `JAVA_TOOL_OPTIONS="-javaagent:/app/opentelemetry-javaagent.jar"`, so HTTP,
+   (2.34.0) and sets `JAVA_TOOL_OPTIONS="-javaagent:/app/opentelemetry-javaagent.jar"`, so HTTP,
    JDBC and Hibernate are traced with no Micronaut tracing module.
 3. Configure export in `compose.yaml` with `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318`,
    `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, an `OTEL_SERVICE_NAME` per service, and
@@ -28,7 +28,7 @@ JSON logs via `logstash-logback-encoder`. The full guide is
 | Java | 25 (Eclipse Temurin) |
 | Micronaut | 5.2.x |
 | PostgreSQL | 18 |
-| OTel Java Agent | 2.33.1 |
+| OTel Java Agent | 2.34.0 |
 | OTel Collector | 0.166.0 (contrib) |
 
 Run Gradle on JDK 25 for host builds (`make build`, `make check`). The Micronaut 5
