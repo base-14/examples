@@ -10,8 +10,8 @@ python-multipart==0.0.34
 alembic==1.20.1
 pydantic_settings==2.16.3
 opentelemetry-instrumentation-sqlalchemy>=0.61b0
-opentelemetry-sdk==1.45.2
+opentelemetry-sdk==1.45.3
 opentelemetry-instrumentation-requests>=0.61b0
 requests==2.34.2
-opentelemetry-exporter-otlp==1.45.2
-opentelemetry-api==1.45.2
+opentelemetry-exporter-otlp==1.45.3
+opentelemetry-api==1.45.3
