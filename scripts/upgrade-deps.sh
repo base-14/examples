@@ -304,7 +304,7 @@ upgrade_python() {
   if [[ "$mgr" == "uv" ]]; then
     if [[ -n "$PY_FILTER" ]]; then
       local args="" p
-      for p in $(grep -oiE "\"${PY_FILTER}[A-Za-z0-9._-]*" pyproject.toml | tr -d '"' | sort -u); do
+      for p in $(grep -oiE "\"${PY_FILTER}[A-Za-z0-9._-]*" pyproject.toml | tr -d '"' | grep -vE "\.$" | grep -vxiF "$PY_FILTER" | sort -u); do
         args="$args --upgrade-package $p"
       done
       [[ -n "$args" ]] && uv lock $args >/dev/null 2>&1 || true
