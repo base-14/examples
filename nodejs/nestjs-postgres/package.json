@@ -102,7 +102,10 @@
     "proxy-addr": ">=2.0.8",
     "systeminformation": ">=5.33.16",
     "gaxios": "^7.3.1",
-    "glob": ">=14.0.2"
+    "glob": ">=14.0.2",
+    "typeorm": {
+      "ioredis": "$ioredis"
+    }
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.7",
