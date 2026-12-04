@@ -19,22 +19,22 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastapi==0.163.1",
-    "uvicorn[standard]==0.54.0",
-    "pydantic==2.14.3",
+    "fastapi==0.165.0",
+    "uvicorn[standard]==0.55.0",
+    "pydantic==2.14.4",
     "pydantic-settings==2.16.3",
     "sqlalchemy[asyncio]==2.0.58",
     "asyncpg==0.32.0",
     "pgvector==0.3.6",
-    "langchain==1.5.0",
-    "langchain-core==1.8.1",
-    "langchain-ollama==1.1.0",
-    "langchain-anthropic==1.7.10",
-    "langchain-openai==1.8.0",
-    "langchain-google-genai==4.5.0",
+    "langchain==1.5.2",
+    "langchain-core==1.8.5",
+    "langchain-ollama==1.2.0",
+    "langchain-anthropic==1.7.13",
+    "langchain-openai==1.8.5",
+    "langchain-google-genai==4.5.4",
     "langchain-postgres==0.0.19",
     "tenacity==9.1.4",
-    "httpx==0.28.1",
+    "httpx==0.29.0",
     "python-dotenv==1.2.4",
     "python-multipart==0.0.34",
     "opentelemetry-sdk==1.45.3",
@@ -51,7 +51,7 @@ dev = [
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "pytest-asyncio==1.5.0",
-    "ruff==0.17.5",
+    "ruff==0.17.6",
     "mypy==2.4.1",
     "aiosqlite==0.22.1",
     "pip-audit==2.10.1",
@@ -59,7 +59,7 @@ dev = [
     # testcontainers PostgresContainer's default readiness probe uses psycopg2;
     # the integration tests also derive asyncpg/psycopg URLs from its psycopg2 URL.
     "psycopg2-binary==2.9.13",
-    "types-pyyaml==6.0.12.20261113",
+    "types-pyyaml==6.0.12.20261122",
 ]
 
 [project.urls]

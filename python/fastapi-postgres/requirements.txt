@@ -4,7 +4,7 @@ psycopg2-binary==2.9.13
 SQLAlchemy==2.0.58
 email-validator==2.4.0
 pwdlib[bcrypt]==0.4.2
-bcrypt==5.0.0
+bcrypt==5.1.0
 PyJWT==2.15.1
 python-multipart==0.0.34
 alembic==1.20.1
