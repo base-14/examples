@@ -69,7 +69,7 @@
     "zod": "^4.6.7"
   },
   "overrides": {
-    "engine.io": ">=6.6.10",
+    "engine.io": "^6.6.12",
     "@grpc/grpc-js": ">=1.14.5",
     "@grpc/proto-loader": {
       "protobufjs": ">=8.6.6"
@@ -86,7 +86,7 @@
     "multer": ">=2.5.0",
     "file-type": ">=21.3.2",
     "fast-uri": ">=4.2.3",
-    "ws": ">=8.21.0",
+    "ws": "^8.23.0",
     "form-data": ">=4.0.6",
     "@babel/core": ">=7.29.6",
     "js-yaml": ">=5.4.1",
@@ -97,15 +97,16 @@
     "bullmq": {
       "uuid": ">=14.0.0"
     },
-    "minimatch": ">=11.0.1",
+    "minimatch": "^11.0.8",
     "browserslist": ">=4.28.7",
     "proxy-addr": ">=2.0.8",
     "systeminformation": ">=5.33.16",
     "gaxios": "^7.3.1",
-    "glob": ">=14.0.2",
+    "glob": "^14.0.6",
     "typeorm": {
       "ioredis": "$ioredis"
-    }
+    },
+    "terser": "^5.51.3"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.7",
