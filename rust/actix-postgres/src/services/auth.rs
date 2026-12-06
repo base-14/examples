@@ -90,7 +90,7 @@ impl AuthService {
     pub fn validate_token(&self, token: &str) -> AppResult<i32> {
         let token_data = decode::<Claims>(
             token,
-            &DecodingKey::from_secret(self.jwt_secret.as_bytes()),
+            &DecodingKey::from_secret(self.jwt_secret.as_bytes())?,
             &Validation::default(),
         )?;
 
@@ -110,7 +110,7 @@ impl AuthService {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(self.jwt_secret.as_bytes()),
+            &EncodingKey::from_secret(self.jwt_secret.as_bytes())?,
         )?;
 
         Ok(token)
@@ -169,13 +169,13 @@ mod tests {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).expect("secret is not empty"),
         )
         .expect("encoding should succeed");
 
         let decoded = decode::<Claims>(
             &token,
-            &DecodingKey::from_secret(secret.as_bytes()),
+            &DecodingKey::from_secret(secret.as_bytes()).expect("secret is not empty"),
             &Validation::default(),
         )
         .expect("decoding should succeed");
@@ -193,13 +193,13 @@ mod tests {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).expect("secret is not empty"),
         )
         .expect("encoding should succeed");
 
         let result = decode::<Claims>(
             &token,
-            &DecodingKey::from_secret(secret.as_bytes()),
+            &DecodingKey::from_secret(secret.as_bytes()).expect("secret is not empty"),
             &Validation::default(),
         );
 
@@ -217,13 +217,13 @@ mod tests {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).expect("secret is not empty"),
         )
         .expect("encoding should succeed");
 
         let result = decode::<Claims>(
             &token,
-            &DecodingKey::from_secret(wrong_secret.as_bytes()),
+            &DecodingKey::from_secret(wrong_secret.as_bytes()).expect("secret is not empty"),
             &Validation::default(),
         );
 
