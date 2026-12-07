@@ -237,8 +237,8 @@ A fault is chosen per question in the `fault` field of `POST /questions`. `sec_b
 back-off refuses every new company until it ends.
 
 The trace column describes Strands. The other frameworks differ in two scenarios. `model_unavailable` raises in the
-framework's hook before the model call, so ADK has an error `call_llm` span with no `generate_content` child, and MAF
-and OpenAI Agents have no model span, only the error `invoke_agent`. For `bad_output`,
+framework's hook before the model call, so no framework has a model span: ADK has the error `invoke_agent` under an
+error `invoke_workflow`, and MAF and OpenAI Agents have only the error `invoke_agent`. For `bad_output`,
 the answer tool succeeds and the rewritten answer fails validation after the run, with a WARN validation line. On
 OpenAI Agents, a budget stop that turns the answer tool away lands on the reminder run's `invoke_agent analyst`.
 
@@ -300,16 +300,15 @@ The same question on the other frameworks:
 ```text
 Google ADK                                     Microsoft Agent Framework
 POST /questions                                POST /questions
-|-- invocation                                 |-- invoke_agent analyst
+|-- invoke_workflow analyst                    |-- invoke_agent analyst
 |   `-- invoke_agent analyst                   |   |-- chat qwen3.5:9B
-|       |-- call_llm                           |   |-- execute_tool rank_among_filers
-|       |   `-- generate_content ...           |   |   `-- invoke_agent ranking
-|       |-- execute_tool rank_among_filers     |   |       |-- chat gemma4:e2b
-|       |   `-- invocation                     |   |       `-- execute_tool frame_values
-|       |       `-- invoke_agent ranking       |   |-- chat qwen3.5:9B
-|       |           |-- call_llm               |   `-- execute_tool FilingAnswer
-|       |           `-- execute_tool frame_... `-- filing.verify_answer
-|       `-- execute_tool set_model_response
+|       |-- generate_content ...               |   |-- execute_tool rank_among_filers
+|       |-- execute_tool rank_among_filers     |   |   `-- invoke_agent ranking
+|       |   `-- invoke_workflow ranking        |   |       |-- chat gemma4:e2b
+|       |       `-- invoke_agent ranking       |   |       `-- execute_tool frame_values
+|       |           |-- generate_content ...   |   |-- chat qwen3.5:9B
+|       |           `-- execute_tool frame_... |   `-- execute_tool FilingAnswer
+|       `-- execute_tool set_model_response    `-- filing.verify_answer
 `-- filing.verify_answer
 
 OpenAI Agents SDK
@@ -366,7 +365,7 @@ agent's prompt version and digest from the span's agent name or model.
 ### GenAI spans
 
 Strands emits `invoke_agent <agent>` per run, `execute_event_loop_cycle` per model turn, `chat` per model call and
-`execute_tool <tool>` per tool call. ADK adds `invocation` per run and `call_llm` around each model call. OpenAI
+`execute_tool <tool>` per tool call. ADK adds `invoke_workflow` around each agent run. OpenAI
 Agents adds `invoke_workflow` per run. The keys worth knowing, as Strands records them:
 
 - `gen_ai.agent.name` is `analyst` or `ranking`, and `gen_ai.agent.tools` lists the agent's tools.

@@ -95,6 +95,7 @@ Data point attributes:
      -> base14.kyc.review_decision: Str(reject)
 Count: 1
 2026-09-24T13:42:17.000Z\twarn\tinternal/retry_sender.go:133\tExporting failed. Will retry\t{"otelcol.component.id": "otlp_http/b14"}
+2026-09-24T13:42:18.000Z\twarn\tzpagesextension@v0.166.0/zpagesextension.go:69\tzPages span processor registration is not available\t{"otelcol.component.id": "zpages"}
 """
 
 
@@ -164,3 +165,8 @@ class TestCollectorLines:
         (warning,) = _telemetry().collector_warnings
 
         assert "Exporting failed" in warning
+
+    def test_skips_the_zpages_tracez_warning(self) -> None:
+        warnings = _telemetry().collector_warnings
+
+        assert not any("zPages span processor" in warning for warning in warnings)

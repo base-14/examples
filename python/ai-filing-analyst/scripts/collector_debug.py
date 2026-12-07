@@ -71,6 +71,9 @@ Section = Literal["other", "resource", "attributes", "links", "descriptor", "poi
 
 _RESOURCE_START = re.compile(r"(^|\t)(ResourceSpans|ResourceLog|ResourceMetrics) #\d+$")
 _COLLECTOR_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+\t(\w+)\t")
+# The collector runs with its own tracing off, so zPages has no tracer provider to serve /debug/tracez
+# from; the other zPages pages still work.
+BENIGN_COLLECTOR_WARNINGS = ("zPages span processor registration is not available",)
 _SPAN_FIELD = re.compile(r"^    (Trace ID|Parent ID|ID|Name|Status code)\s*: ?(.*)$")
 _LOG_FIELD = re.compile(r"^(SeverityText|Body|Trace ID|Span ID): (.*)$")
 _LINK_FIELD = re.compile(r"^\s+-> (Trace ID|ID): (\S*)$")
@@ -133,7 +136,9 @@ class _DebugOutputParser:
             self._start_resource()
             return
         if collector_line := _COLLECTOR_LINE.match(line):
-            if collector_line.group(1) in ("warn", "error"):
+            if collector_line.group(1) in ("warn", "error") and not any(
+                benign in line for benign in BENIGN_COLLECTOR_WARNINGS
+            ):
                 self.telemetry.collector_warnings.append(line)
             return
         for pattern, start in self._markers:

@@ -99,13 +99,7 @@ PROFILES = {
         answer_tool_span="execute_tool FilingAnswer",
     ),
     "adk": Profile(
-        question_spans=(
-            "invocation",
-            "invoke_agent",
-            "call_llm",
-            "generate_content",
-            "execute_tool",
-        ),
+        question_spans=("invoke_workflow", "invoke_agent", "generate_content", "execute_tool"),
         agent_spans=("invoke_agent", "generate_content"),
         model_span="generate_content",
         metrics=(
@@ -115,9 +109,9 @@ PROFILES = {
             "gen_ai.invoke_agent.inference_calls",
             "gen_ai.invoke_agent.tool_calls",
         ),
-        wrapper="invocation",
+        wrapper="invoke_workflow",
         conversation="analyst",
-        model_failure_span="call_llm",
+        model_failure_span=None,
     ),
     "maf": Profile(
         question_spans=("invoke_agent", "chat", "execute_tool"),
