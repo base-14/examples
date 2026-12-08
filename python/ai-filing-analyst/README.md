@@ -539,10 +539,10 @@ Dockerfile's `uvicorn` command binds the API to port 8000.
 
 ## Known gaps
 
-Checked on 2026-09-29 against the versions in `uv.lock`. Each list says what the framework emits on its own, and what
-this example had to add or cannot fix.
+Checked on 2026-12-08 against the versions in `uv.lock`, and on 2026-12-06 for ADK. Each list says what the framework
+emits on its own, and what this example had to add or cannot fix.
 
-### Strands Agents 1.64.0
+### Strands Agents 1.69.0
 
 - **`gen_ai.provider.name` is `strands-agents`**, not the model provider, and no span carries `server.address` or
   `server.port`. The example overrides both through `trace_attributes`.
@@ -557,41 +557,46 @@ this example had to add or cannot fix.
   call cancelled through `cancel_tool` or a hook that raises records no span. The call budget swaps in a stand-in
   tool that raises `BudgetExceeded` inside the span, and stops the run at the next model call.
 
-### Google ADK 2.14.0
+### Google ADK 2.14.1
 
 - **OpenTelemetry is capped at 1.45.2.** ADK pins an upper bound on the API and SDK, so this framework's environment
   can lag the other three when OpenTelemetry releases.
-- **The model name carries the LiteLLM route.** `gen_ai.request.model` reads `ollama_chat/qwen3.5:9B`, and the
-  metrics report the provider as `ollama_chat`. ADK's spans have no provider; the exporter sets `ollama` on
-  model-call spans only.
-- **Failed agent and model spans have no `error.type`.** They have error status and the exception; the metrics carry
-  `error.type`. The exporter here takes the type from the exception.
+- **The model name and provider carry the LiteLLM route.** `gen_ai.request.model` reads `ollama_chat/qwen3.5:9B`, and
+  ADK reports the provider as `ollama_chat` on model-call spans and metrics. The exporter sets `ollama` on model-call
+  spans only, so the metrics keep `ollama_chat`. Agent, workflow and tool spans have no provider.
+- **`error.type` is the bare class name**, such as `BudgetExceeded`, while the recorded exception's type is the full
+  module path.
+- **A cancelled run has no error status.** A run stopped by the wall-clock budget ends `invoke_agent` and
+  `invoke_workflow` unset; only `gen_ai.invoke_workflow.duration` records `CancelledError`.
 - **The ranking agent has its own conversation ID.** ADK runs the agent tool in a new session, so its spans carry
   that session's UUID rather than the question ID.
 - **A failed tool has `error.type` `TOOL_ERROR`** and no `gen_ai.tool.status`.
-- **Content capture has its own switch.** ADK records content on its spans unless
-  `ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS` is false. The adapter sets it from
-  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`.
 - **`set_model_response` is listed first.** ADK puts its answer tool ahead of the agent's tools, and with its schema
   first the model passes years it assumes to `query_facts`. The model callback moves it to the end of the list.
 - **`bad_output` is applied after the run.** `set_model_response` succeeds, and validation fails on the rewritten
   answer.
 
-### Microsoft Agent Framework 1.19.0
+### Microsoft Agent Framework 1.26.0
 
-- **`chat` spans have `server.address` `Unknown`.** The Ollama client does not report its host.
+- **`server.address` on `chat` spans and metrics is the full URL**, `http://host.docker.internal:11434`, and MAF
+  sets no `server.port`. `invoke_agent` has neither. The span processor here adds `server.port`, and the address on
+  `invoke_agent`; the metrics keep the URL.
 - **`invoke_agent` reports the provider as `microsoft.agent_framework`.** The exporter sets `ollama` on model-call
   spans only, so the agent spans keep it.
 - **`response_format` cannot be used with tools on Ollama.** Ollama applies the schema to every call, so the model
   cannot call a tool. The analyst answers through the `FilingAnswer` tool instead.
-- **`agent-framework-ollama` is a beta.** It pins `ollama` below 0.5.4.
+- **`agent-framework-ollama` is a beta.** It requires `ollama` 0.5.3 or later and below 0.7.
 - **`bad_output` is applied after the run.** `FilingAnswer` succeeds, and validation fails on the rewritten answer.
 
-### OpenAI Agents SDK 0.22.3
+### OpenAI Agents SDK 0.26.2
 
-- **The instrumentation sets `error.type` `_OTHER`** on a failed `invoke_agent`, with no exception. The run hooks
-  record the exception on the span, and the exporter here takes the type from it.
-- **Model-call spans report the provider as `openai`** for Ollama's `/v1` endpoint. The exporter sets `ollama`.
+- **The instrumentation sets `error.type` `_OTHER`** on a failed `invoke_agent` and `execute_tool`, and on their
+  duration metrics, with no exception. The run hooks record the exception on `invoke_agent`, and the exporter here
+  takes the type from it; `execute_tool` keeps `_OTHER`.
+- **Model-call spans and metrics report the provider as `openai`** for Ollama's `/v1` endpoint. The exporter sets
+  `ollama` on the spans; the metrics keep `openai`.
+- **`invoke_agent` has no model, provider or server address.**
+- **A cancelled run has no error status.** A run stopped by the wall-clock budget ends `invoke_agent` unset.
 - **Strict tool schemas are off.** A strict schema marks every parameter required, and the model then fills an
   optional year with the text `None`. The tools are registered with `strict_mode=False`.
 - **`output_type` cannot be used with tools on Ollama**, for the same reason as MAF's `response_format`.
