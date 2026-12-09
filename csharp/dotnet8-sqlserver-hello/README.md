@@ -1,4 +1,9 @@
-# .NET 8.0.22 ASP.NET Core + SQL Server zero-code OpenTelemetry Example
+# .NET 8.0.22 ASP.NET Core + SQL Server zero-code OpenTelemetry Example (Legacy)
+
+> **Legacy Example** - This example is pinned to .NET 8 and no longer takes dependency sweeps.
+> `OpenTelemetry.AutoInstrumentation` 1.19.1 is the last release that supports .NET 8. Keep this one for zero-code
+> instrumentation of an existing .NET 8 service. For .NET 10, see [dotnet-sqlserver](../dotnet-sqlserver), which
+> uses the OpenTelemetry .NET SDK in code.
 
 A hello-world ASP.NET Core Minimal API on .NET 8.0.22 that writes greetings to SQL Server. It contains no
 OpenTelemetry code. Traces, metrics and logs come from the OpenTelemetry .NET Automatic Instrumentation
@@ -20,11 +25,11 @@ The SDK-in-code alternative for the same stack is in [dotnet-sqlserver](../dotne
 
 | Component | Version | Status | Notes |
 | --- | --- | --- | --- |
-| **.NET runtime** | 8.0.22 | Maintenance | November 2025 patch. .NET 8 leaves support on 2026-11-10. |
-| **.NET SDK** | 8.0.416 | Maintenance | Pinned in `global.json` and the build image. |
-| **ASP.NET Core** | 8.0.22 | Maintenance | Minimal APIs. |
-| **OpenTelemetry.AutoInstrumentation** | 1.17.0 | Experimental | Zero-code profiler, released 2026-09-22. Targets net8.0 and net462. |
-| **Microsoft.Data.SqlClient** | 7.1.0 | Active | Raw ADO.NET, no ORM. |
+| **.NET runtime** | 8.0.22 | Out of support | November 2025 patch. .NET 8 support ended on 2026-11-10. |
+| **.NET SDK** | 8.0.416 | Out of support | Pinned in `global.json` and the build image. |
+| **ASP.NET Core** | 8.0.22 | Out of support | Minimal APIs. |
+| **OpenTelemetry.AutoInstrumentation** | 1.19.1 | Experimental | Zero-code profiler. The last release that targets net8.0; 1.20.0 and later target net10.0 and net462. |
+| **Microsoft.Data.SqlClient** | 7.1.2 | Active | Raw ADO.NET, no ORM. |
 | **Azure SQL Edge** | latest | Retired | SQL Server compatible, runs on ARM64. Swap via `SQL_IMAGE`. |
 | **OpenTelemetry Collector** | 0.166.0 | Active | contrib image, forwards to Scout. |
 
@@ -139,7 +144,7 @@ Lines reading `Export succeeded for .../v1/traces` confirm the exporter is reach
 dotnet8-sqlserver-hello/
 ├── Program.cs              Minimal API, two endpoints
 ├── GreetingStore.cs        Schema setup, ping and insert via Microsoft.Data.SqlClient
-├── HelloSqlServer.csproj   net8.0, SqlClient 7.1.0, AutoInstrumentation 1.17.0
+├── HelloSqlServer.csproj   net8.0, SqlClient 7.1.2, AutoInstrumentation 1.19.1
 ├── global.json             SDK 8.0.416
 ├── Dockerfile              sdk:8.0.416 build, aspnet:8.0.22 runtime, instrument.sh entrypoint
 ├── compose.yaml            api, sqlserver, otel-collector

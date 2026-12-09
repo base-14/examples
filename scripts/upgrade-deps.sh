@@ -4,11 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Legacy projects to skip
-SKIP_PROJECTS="go119-gin191-postgres|ruby27-rails52-mysql8|ruby30-rails61-mysql|php8-laravel8-sqlite|php84-slim3-mongodb|express-typescript-mongodb"
-
-# NuGet packages a project keeps at its current version, as "project:package"
-# OpenTelemetry.AutoInstrumentation 1.20.0 drops net8.0, the target of dotnet8-sqlserver-hello
-DOTNET_HOLDS="dotnet8-sqlserver-hello:OpenTelemetry.AutoInstrumentation"
+SKIP_PROJECTS="go119-gin191-postgres|ruby27-rails52-mysql8|ruby30-rails61-mysql|php8-laravel8-sqlite|php84-slim3-mongodb|express-typescript-mongodb|dotnet8-sqlserver-hello"
 
 LANGUAGE="all"
 SKIP_MAJOR=false
@@ -416,10 +412,6 @@ upgrade_dotnet() {
     for p in $pkgs; do
       read -r cur lat <<< "$(awk -v p="$p" '$1 == p {print $2, $3}' <<< "$outdated")"
       [[ -z "$lat" ]] && continue
-      if [[ " $DOTNET_HOLDS " == *" $name:$p "* ]]; then
-        echo "  hold: $p $cur (DOTNET_HOLDS)"
-        continue
-      fi
       if [[ "$SKIP_MAJOR" == true && "${cur%%.*}" != "${lat%%.*}" ]]; then
         echo "  skip major: $p $cur -> $lat"
         continue
