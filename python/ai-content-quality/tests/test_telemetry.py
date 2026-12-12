@@ -19,7 +19,7 @@ _ENABLED_PATCHES = (
     "content_quality.telemetry.LoggingInstrumentor",
     "content_quality.telemetry.trace",
     "content_quality.telemetry.metrics",
-    "content_quality.telemetry._logs",
+    "content_quality.telemetry.logs",
     "content_quality.telemetry.atexit",
     "opentelemetry.instrumentation.genai.openai.OpenAIInstrumentor",
     "opentelemetry.instrumentation.genai.anthropic.AnthropicInstrumentor",
@@ -69,7 +69,7 @@ def test_enabled_creates_real_providers() -> None:
             mocks["LoggerProvider"].assert_called_once()
             mocks["trace"].set_tracer_provider.assert_called_once()
             mocks["metrics"].set_meter_provider.assert_called_once()
-            mocks["_logs"].set_logger_provider.assert_called_once()
+            mocks["logs"].set_logger_provider.assert_called_once()
         finally:
             _stop_patches()
 

@@ -7,9 +7,10 @@ dependencies = [
     "paho-mqtt>=2.1",
     "protobuf>=7.35.1,<8",
     "grpcio-tools>=1.84",
-    "opentelemetry-api==1.45.3",
-    "opentelemetry-sdk==1.45.3",
-    "opentelemetry-exporter-otlp-proto-http==1.45.3",
+    "opentelemetry-api==1.46.1",
+    "opentelemetry-sdk==1.46.1",
+    "opentelemetry-exporter-otlp-proto-http==1.46.1",
+    "opentelemetry-instrumentation-logging==0.67b1",
 ]
 
 [tool.uv]

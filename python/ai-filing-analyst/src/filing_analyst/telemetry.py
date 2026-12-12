@@ -19,6 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
+from typing import Never
 
 from fastapi.telemetry import TelemetryConfig
 from opentelemetry import context as otel_context
@@ -402,7 +403,7 @@ class QuestionIdLogProcessor(LogRecordProcessor):
         if question_id is not None and QUESTION_ID_ATTRIBUTE not in attributes:
             record.attributes = {**attributes, QUESTION_ID_ATTRIBUTE: question_id}
 
-    def shutdown(self) -> None:
+    def shutdown(self, timeout_millis: float = 30000, **_kwargs: Never) -> None:
         return None
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:

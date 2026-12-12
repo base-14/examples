@@ -19,10 +19,10 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastapi==0.165.0",
-    "uvicorn[standard]==0.55.0",
+    "fastapi==0.167.0",
+    "uvicorn[standard]==0.56.0",
     "httpx==0.29.0",
-    "psycopg[binary]==3.3.9",
+    "psycopg[binary]==3.3.10",
     "pydantic==2.14.4",
     "pyyaml==6.0.4",
 ]
@@ -30,17 +30,17 @@ dependencies = [
 [project.optional-dependencies]
 strands = [
     "strands-agents[otel,ollama]==1.69.0",
-    "opentelemetry-sdk==1.45.3",
-    "opentelemetry-api==1.45.3",
-    "opentelemetry-exporter-otlp-proto-http==1.45.3",
-    "opentelemetry-instrumentation-psycopg==0.66b3",
-    "opentelemetry-instrumentation-httpx==0.66b3",
-    "opentelemetry-instrumentation-logging==0.66b3",
+    "opentelemetry-sdk==1.46.1",
+    "opentelemetry-api==1.46.1",
+    "opentelemetry-exporter-otlp-proto-http==1.46.1",
+    "opentelemetry-instrumentation-psycopg==0.67b1",
+    "opentelemetry-instrumentation-httpx==0.67b1",
+    "opentelemetry-instrumentation-logging==0.67b1",
 ]
 # google-adk 2.15.1 and earlier require opentelemetry-sdk<=1.45.2; 2.15 also moves watchdog to 7.
 adk = [
     "google-adk==2.14.1",
-    "litellm==1.112.1",
+    "litellm==1.113.2",
     "opentelemetry-sdk==1.45.2",
     "opentelemetry-api==1.45.2",
     "opentelemetry-exporter-otlp-proto-http==1.45.2",
@@ -49,32 +49,32 @@ adk = [
     "opentelemetry-instrumentation-logging==0.66b2",
 ]
 maf = [
-    "agent-framework-core==1.26.0",
+    "agent-framework-core==1.27.0",
     "agent-framework-ollama==1.0.0b261112",
-    "opentelemetry-sdk==1.45.3",
-    "opentelemetry-api==1.45.3",
-    "opentelemetry-exporter-otlp-proto-http==1.45.3",
-    "opentelemetry-instrumentation-psycopg==0.66b3",
-    "opentelemetry-instrumentation-httpx==0.66b3",
-    "opentelemetry-instrumentation-logging==0.66b3",
+    "opentelemetry-sdk==1.46.1",
+    "opentelemetry-api==1.46.1",
+    "opentelemetry-exporter-otlp-proto-http==1.46.1",
+    "opentelemetry-instrumentation-psycopg==0.67b1",
+    "opentelemetry-instrumentation-httpx==0.67b1",
+    "opentelemetry-instrumentation-logging==0.67b1",
 ]
 openai-agents = [
-    "openai-agents==0.26.2",
+    "openai-agents==0.27.0",
     "opentelemetry-instrumentation-genai-openai-agents==1.3b0",
     "opentelemetry-instrumentation-genai-openai==1.3b0",
-    "opentelemetry-sdk==1.45.3",
-    "opentelemetry-api==1.45.3",
-    "opentelemetry-exporter-otlp-proto-http==1.45.3",
-    "opentelemetry-instrumentation-psycopg==0.66b3",
-    "opentelemetry-instrumentation-httpx==0.66b3",
-    "opentelemetry-instrumentation-logging==0.66b3",
+    "opentelemetry-sdk==1.46.1",
+    "opentelemetry-api==1.46.1",
+    "opentelemetry-exporter-otlp-proto-http==1.46.1",
+    "opentelemetry-instrumentation-psycopg==0.67b1",
+    "opentelemetry-instrumentation-httpx==0.67b1",
+    "opentelemetry-instrumentation-logging==0.67b1",
 ]
 dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "mypy==2.4.1",
-    "types-pyyaml==6.0.12.20261122",
+    "types-pyyaml==6.0.12.20261206",
 ]
 
 [project.urls]
@@ -149,6 +149,9 @@ skip-magic-trailing-comma = false
 line-ending = "auto"
 
 [tool.mypy]
+# opentelemetry-instrumentation 0.67 leaves BaseInstrumentor.__new__ unannotated, so strict mode
+# flags every instrumentor constructor.
+untyped_calls_exclude = ["opentelemetry.instrumentation"]
 python_version = "3.14"
 strict = true
 warn_return_any = true

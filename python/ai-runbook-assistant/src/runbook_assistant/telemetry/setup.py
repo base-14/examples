@@ -11,16 +11,17 @@ from collections.abc import MutableMapping
 from typing import Any
 
 from fastapi.telemetry import TelemetryConfig
-from opentelemetry import _logs, metrics, trace
-from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+from opentelemetry import logs, metrics, trace
+from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.genai.langchain import LangChainInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.instrumentation.logging import LoggingInstrumentor
+from opentelemetry.instrumentation.logging.handler import LoggingHandler
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
-from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
@@ -92,7 +93,7 @@ def setup_telemetry(engine: Any = None) -> tuple[trace.Tracer, metrics.Meter]:
             OTLPLogExporter(endpoint=f"{s.otel_exporter_otlp_endpoint}/v1/logs")
         )
     )
-    _logs.set_logger_provider(log_provider)
+    logs.set_logger_provider(log_provider)
     level = logging.getLevelNamesMapping().get(s.log_level, logging.INFO)
     logging.getLogger().setLevel(level)
     logging.getLogger().addHandler(LoggingHandler(level=level, logger_provider=log_provider))
@@ -104,7 +105,7 @@ def setup_telemetry(engine: Any = None) -> tuple[trace.Tracer, metrics.Meter]:
 
     # LangChain: invoke_agent, chat, execute_tool and retrieval spans, and the
     # gen_ai.client.* metrics, from LangChain's callbacks.
-    LangChainInstrumentor().instrument()  # type: ignore[no-untyped-call]
+    LangChainInstrumentor().instrument()
 
     return (
         trace.get_tracer(s.otel_service_name),

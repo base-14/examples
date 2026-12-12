@@ -28,7 +28,7 @@ _PATCHES = (
     "logging",
     "trace",
     "metrics",
-    "_logs",
+    "logs",
 )
 
 
@@ -46,7 +46,7 @@ def test_logs_exported_via_otlp_for_trace_correlation():
 
         mocks["LoggerProvider"].assert_called_once()
         mocks["OTLPLogExporter"].assert_called_once_with(endpoint="http://localhost:4318/v1/logs")
-        mocks["_logs"].set_logger_provider.assert_called_once()
+        mocks["logs"].set_logger_provider.assert_called_once()
         mocks["LoggingHandler"].assert_called_once()
         assert (
             mocks["LoggingHandler"].call_args.kwargs["logger_provider"]

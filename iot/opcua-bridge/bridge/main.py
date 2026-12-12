@@ -16,11 +16,10 @@ import os
 import signal
 
 from asyncua import Client
-from opentelemetry import metrics, trace
-from opentelemetry._logs import get_logger_provider
-from opentelemetry.trace import SpanKind
-
 from mapper import build, load_node_map
+from opentelemetry import metrics, trace
+from opentelemetry.logs import get_logger_provider
+from opentelemetry.trace import SpanKind
 from telemetry import setup_telemetry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
