@@ -345,7 +345,7 @@ environment:
 | Spring Boot | 4.1.2 |
 | OpenTelemetry Java Agent | 2.34.0 |
 | MongoDB | 7.0 |
-| OTel Collector | 0.166.0 |
+| OTel Collector | 0.167.0 |
 | Gradle | 9.8.2 |
 | Java | 25 |
 
