@@ -1,4 +1,4 @@
-fastapi[all]==0.166.0
+fastapi[all]==0.167.0
 pydantic==2.14.4
 psycopg2-binary==2.9.13
 SQLAlchemy[asyncio]==2.1.10
