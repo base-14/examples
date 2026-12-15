@@ -7,8 +7,8 @@ before it approves, asks for documents again or escalates to a human reviewer. A
 a review, survive a worker crash, and still come out as one trace, with trace-correlated logs and application metrics
 exported to base14 Scout.
 
-**Stack**: Python 3.15 · FastAPI 0.163 · Pydantic AI 2.68 · Temporal (Python SDK 1.36, server 1.32) · PostgreSQL 18 ·
-Ollama (local models) · OpenTelemetry SDK 1.45 · base14 Scout
+**Stack**: Python 3.15 · FastAPI 0.168 · Pydantic AI 2.81 · Temporal (Python SDK 1.38, server 1.32) · PostgreSQL 18 ·
+Ollama (local models) · OpenTelemetry SDK 1.46 · base14 Scout
 
 One of the [Python examples](../README.md) in base14's [OpenTelemetry examples](../../README.md) repository. For an
 agent without durable execution, read [ai-runbook-assistant](../ai-runbook-assistant) (LangChain and LangGraph). Other

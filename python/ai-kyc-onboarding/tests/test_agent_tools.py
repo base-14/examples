@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import date
 
 import pytest
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from pydantic_ai import RunContext
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RunUsage

@@ -19,26 +19,26 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastapi==0.165.0",
-    "uvicorn[standard]==0.55.0",
-    "pydantic-ai-slim[temporal,openai]==2.78.0",
-    "temporalio[opentelemetry]==1.37.0",
-    "psycopg[binary]==3.3.9",
+    "fastapi==0.168.0",
+    "uvicorn[standard]==0.57.0",
+    "pydantic-ai-slim[temporal,openai]==2.81.0",
+    "temporalio[opentelemetry]==1.38.0",
+    "psycopg[binary]==3.3.10",
     "pyyaml==6.0.4",
-    "opentelemetry-sdk==1.45.3",
-    "opentelemetry-api==1.45.3",
-    "opentelemetry-exporter-otlp-proto-http==1.45.3",
-    "opentelemetry-instrumentation-psycopg==0.66b3",
-    "opentelemetry-instrumentation-logging==0.66b3",
+    "opentelemetry-sdk==1.46.1",
+    "opentelemetry-api==1.46.1",
+    "opentelemetry-exporter-otlp-proto-http==1.46.1",
+    "opentelemetry-instrumentation-psycopg==0.67b1",
+    "opentelemetry-instrumentation-logging==0.67b1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "mypy==2.4.1",
-    "types-pyyaml==6.0.12.20261122",
+    "types-pyyaml==6.0.12.20261206",
 ]
 
 [project.urls]
@@ -104,6 +104,9 @@ skip-magic-trailing-comma = false
 line-ending = "auto"
 
 [tool.mypy]
+# opentelemetry-instrumentation 0.67 leaves BaseInstrumentor.__new__ unannotated, so strict mode
+# flags every instrumentor constructor.
+untyped_calls_exclude = ["opentelemetry.instrumentation"]
 python_version = "3.15"
 strict = true
 warn_return_any = true

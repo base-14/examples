@@ -1,7 +1,7 @@
 """Case log lines from the workflow and its activities, read from an in-memory log exporter."""
 
 import pytest
-from opentelemetry.sdk._logs import ReadableLogRecord
+from opentelemetry.sdk.logs import ReadableLogRecord
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import StatusCode
 
