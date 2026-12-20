@@ -15,7 +15,7 @@
     "@angular/compiler": "^22.3.3",
     "@angular/core": "^22.3.3",
     "@angular/forms": "^22.3.3",
-    "@angular/platform-browser": "^22.3.3",
+    "@angular/platform-browser": "^22.3.4",
     "@angular/router": "^22.3.3",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/auto-instrumentations-web": "^0.71.1",
