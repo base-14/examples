@@ -36,7 +36,7 @@
     "@opentelemetry/instrumentation-socket.io": "^0.73.1",
     "@opentelemetry/resources": "^3.1.2",
     "@opentelemetry/sdk-logs": "^3.1.2",
-    "@opentelemetry/sdk-node": "^0.302.0",
+    "@opentelemetry/sdk-node": "^0.303.0",
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "bcrypt": "^6.0.0",
     "bullmq": "^6.7.13",
