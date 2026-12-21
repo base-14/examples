@@ -7,11 +7,7 @@ import { parse as parseYaml } from "yaml";
 const gzipAsync = promisify(gzip);
 
 export type CorpusArea =
-  | "docs"
-  | "example-readme"
-  | "collector-yaml"
-  | "dockerfile"
-  | "telemetry-source";
+  "docs" | "example-readme" | "collector-yaml" | "dockerfile" | "telemetry-source";
 
 export interface CatalogueEntry {
   path: string;

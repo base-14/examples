@@ -1,12 +1,7 @@
 import type { Clause, CUADClauseType, RiskLevel } from "./clauses.ts";
 
 export type DocumentType =
-  | "nda"
-  | "employment"
-  | "service_agreement"
-  | "lease"
-  | "partnership"
-  | "unknown";
+  "nda" | "employment" | "service_agreement" | "lease" | "partnership" | "unknown";
 export type DocumentComplexity = "simple" | "standard" | "complex";
 
 export interface RouteResult {
