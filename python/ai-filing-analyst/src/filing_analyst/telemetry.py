@@ -3,6 +3,12 @@
 `configure_telemetry` runs before any agent is built. Every framework reads the global tracer
 and meter providers, so its spans and metrics carry this resource. `StrandsTelemetry` is not used,
 because it would install a meter provider with its own resource.
+
+Captured content is scrubbed of PII on the way out: span attributes and span event attributes
+in `GenAISpanExporter`, log records in `GenAIEventProcessor`. Message text is capped per text
+value at the limits in `_shared/llm-gateway-contract.yaml`. With content capture off,
+`GenAIEventProcessor` drops the `gen_ai.client.inference.operation.details` log record, which
+the OpenAI instrumentations emit whenever a logger is enabled.
 """
 
 from __future__ import annotations
@@ -19,12 +25,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import Never
+from typing import Any, Never
 
 from fastapi.telemetry import TelemetryConfig
 from opentelemetry import context as otel_context
 from opentelemetry import metrics, trace
-from opentelemetry._logs import set_logger_provider
+from opentelemetry._logs import SeverityNumber, set_logger_provider
 from opentelemetry.attributes import BoundedAttributes
 from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
@@ -43,12 +49,14 @@ from opentelemetry.sdk.resources import (
     OTELResourceDetector,
     Resource,
 )
-from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerProvider
+from opentelemetry.sdk.trace import Event, ReadableSpan, Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
 from opentelemetry.sdk.util import BoundedList
+from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import StatusCode
 
 from filing_analyst.config import framework_name
+from filing_analyst.pii import scrub_attribute, scrub_content
 
 
 FALLBACK_SERVICE_NAME = "ai-filing-analyst"
@@ -94,6 +102,23 @@ CHAINED_EXCEPTION = re.compile(
 )
 COST_ATTRIBUTE = "base14.gen_ai.cost"
 COST_SIMULATED_ATTRIBUTE = "base14.gen_ai.cost.simulated"
+DETAILS_EVENT = "gen_ai.client.inference.operation.details"
+GEN_AI_EVENT_PREFIX = "gen_ai."
+CAPTURE_OFF_VALUES = frozenset({"false", "no_content"})
+# Content attributes and the cap on each text value inside them. None keeps the length.
+CONTENT_LIMITS: dict[str, int | None] = {
+    "gen_ai.input.messages": 1000,
+    "gen_ai.output.messages": 2000,
+    "gen_ai.system_instructions": 500,
+    "gen_ai.tool.definitions": None,
+    "gen_ai.tool.call.arguments": None,
+    "gen_ai.tool.call.result": None,
+    "gen_ai.prompt.variables": None,
+    "gcp.vertex.agent.llm_request": None,
+    "gcp.vertex.agent.llm_response": None,
+    "gcp.vertex.agent.tool_call_args": None,
+    "gcp.vertex.agent.tool_response": None,
+}
 
 _PRICING_SHARED_DEPTHS = (4, 2)
 
@@ -187,18 +212,43 @@ def _provider_attributes(
     return {GEN_AI_PROVIDER_ATTRIBUTE: provider}
 
 
+def scrubbed_content(attributes: Mapping[str, Any]) -> dict[str, Any]:
+    """The content attributes that scrubbing or the caps change, with their new values."""
+    scrubbed = {
+        key: scrub_attribute(attributes[key], limit)
+        for key, limit in CONTENT_LIMITS.items()
+        if key in attributes
+    }
+    return {key: value for key, value in scrubbed.items() if value != attributes[key]}
+
+
+def _scrubbed_events(span: ReadableSpan) -> list[Event] | None:
+    """The span's events with their content scrubbed, or None when no event changes."""
+    events = list(span.events)
+    changed = False
+    for index, event in enumerate(events):
+        attributes = event.attributes or {}
+        scrubbed = scrubbed_content(attributes)
+        if scrubbed:
+            events[index] = Event(event.name, {**attributes, **scrubbed}, event.timestamp)
+            changed = True
+    return events if changed else None
+
+
 def _with_derived_attributes(span: ReadableSpan, provider: str | None = None) -> ReadableSpan:
     attributes = span.attributes or {}
     derived = {
         **_cost_attributes(attributes),
         **_error_type_attributes(span),
         **_provider_attributes(attributes, provider),
+        **scrubbed_content(attributes),
     }
-    if not derived:
+    scrubbed_events = _scrubbed_events(span)
+    if not derived and scrubbed_events is None:
         return span
     merged = BoundedAttributes(attributes={**attributes, **derived})
     merged.dropped = span.dropped_attributes
-    events = BoundedList.from_seq(None, span.events)
+    events = BoundedList.from_seq(None, span.events if scrubbed_events is None else scrubbed_events)
     events.dropped = span.dropped_events
     links = BoundedList.from_seq(None, span.links)
     links.dropped = span.dropped_links
@@ -218,16 +268,18 @@ def _with_derived_attributes(span: ReadableSpan, provider: str | None = None) ->
     )
 
 
-class CostAndErrorAttributingSpanExporter(SpanExporter):
-    """Adds derived attributes to spans on their way to the wrapped exporter.
+class GenAISpanExporter(SpanExporter):
+    """Adds derived attributes to spans on their way to the wrapped exporter, and scrubs PII
+    from captured content in span and span event attributes.
 
     Model call spans get their cost and the simulated flag. With `provider` set, they also get
     that `gen_ai.provider.name`, for frameworks that report the client library in place of the
     server it reached, or no provider at all. Spans with error status and no
     `error.type` get it from their first recorded exception, because Strands records the
     exception but sets no `error.type`. A failed span with no exception takes its HTTP status
-    code, and any other takes the semconv fallback `_OTHER`. A finished span's attributes are frozen, so each changed
-    span is rebuilt, keeping its drop counts.
+    code, and any other takes the semconv fallback `_OTHER`. Content attributes are scrubbed and
+    message text is capped per text value. A finished span's attributes are frozen, so each
+    changed span is rebuilt, keeping its drop counts.
     """
 
     def __init__(self, wrapped: SpanExporter, provider: str | None = None) -> None:
@@ -300,8 +352,58 @@ def build_meter_provider(reader: MetricReader, resource: Resource) -> MeterProvi
 def build_logger_provider(exporter: LogRecordExporter, resource: Resource) -> LoggerProvider:
     provider = LoggerProvider(resource=resource)
     provider.add_log_record_processor(QuestionIdLogProcessor())
-    provider.add_log_record_processor(BatchLogRecordProcessor(exporter))
+    provider.add_log_record_processor(GenAIEventProcessor(BatchLogRecordProcessor(exporter)))
     return provider
+
+
+def captures_content() -> bool:
+    """Read on every call, because the OpenAI Agents adapter rewrites the variable to a capture
+    mode after telemetry is configured."""
+    value = os.environ.get(CAPTURE_CONTENT_VARIABLE, "true").strip().lower()
+    return value not in CAPTURE_OFF_VALUES
+
+
+class GenAIEventProcessor(LogRecordProcessor):
+    """Drops the details event when content capture is off. Otherwise scrubs the content
+    attributes of every record, and the body of GenAI events, before the wrapped processor."""
+
+    def __init__(self, wrapped: LogRecordProcessor) -> None:
+        self._wrapped = wrapped
+
+    def enabled(
+        self,
+        *,
+        context: otel_context.Context | None = None,
+        instrumentation_scope: InstrumentationScope | None = None,
+        severity_number: SeverityNumber | None = None,
+        event_name: str | None = None,
+    ) -> bool:
+        if event_name == DETAILS_EVENT and not captures_content():
+            return False
+        return self._wrapped.enabled(
+            context=context,
+            instrumentation_scope=instrumentation_scope,
+            severity_number=severity_number,
+            event_name=event_name,
+        )
+
+    def on_emit(self, log_record: ReadWriteLogRecord) -> None:
+        record = log_record.log_record
+        if record.event_name == DETAILS_EVENT and not captures_content():
+            return
+        attributes = record.attributes or {}
+        scrubbed = scrubbed_content(attributes)
+        if scrubbed:
+            record.attributes = {**attributes, **scrubbed}
+        if record.event_name and record.event_name.startswith(GEN_AI_EVENT_PREFIX):
+            record.body = scrub_content(record.body)
+        self._wrapped.on_emit(log_record)
+
+    def shutdown(self, timeout_millis: float = 30000, **_kwargs: Never) -> None:
+        self._wrapped.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return self._wrapped.force_flush(timeout_millis)
 
 
 type AttributeValue = str | int
@@ -453,9 +555,7 @@ def configure_telemetry() -> None:
     apply_content_capture_setting()
     resource = build_resource()
     trace.set_tracer_provider(
-        build_tracer_provider(
-            CostAndErrorAttributingSpanExporter(OTLPSpanExporter(), MODEL_PROVIDER), resource
-        )
+        build_tracer_provider(GenAISpanExporter(OTLPSpanExporter(), MODEL_PROVIDER), resource)
     )
     metrics.set_meter_provider(
         build_meter_provider(PeriodicExportingMetricReader(OTLPMetricExporter()), resource)

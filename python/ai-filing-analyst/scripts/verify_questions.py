@@ -48,7 +48,26 @@ APPLICATION_METRICS = (
     "base14.filing.facts.loaded",
     "base14.filing.rankings",
 )
-GEN_AI_CLIENT_METRICS = ("gen_ai.client.operation.duration", "gen_ai.client.token.usage")
+# ADK and MAF record model calls under these names, which semconv-genai v0.1.0 does not define.
+FRAMEWORK_CLIENT_METRICS = ("gen_ai.client.operation.duration", "gen_ai.client.token.usage")
+INFERENCE_TOKEN_METRICS = (
+    "gen_ai.client.inference.operation.input_tokens",
+    "gen_ai.client.inference.operation.output_tokens",
+    "gen_ai.client.inference.usage.input_tokens",
+    "gen_ai.client.inference.usage.output_tokens",
+)
+AGENT_METRICS = (
+    "gen_ai.invoke_agent.duration",
+    "gen_ai.invoke_agent.inference_calls",
+    "gen_ai.invoke_agent.tool_calls",
+    "gen_ai.execute_tool.duration",
+)
+REPLACED_METRICS = (
+    *FRAMEWORK_CLIENT_METRICS,
+    "gen_ai.client.operation.time_to_first_chunk",
+    "gen_ai.client.operation.time_per_output_chunk",
+    "gen_ai.invoke_workflow.duration",
+)
 # Ollama reports no prompt cache usage, so Strands records no cache token metrics.
 STRANDS_METRICS = (
     "strands.event_loop.cycle_count",
@@ -73,9 +92,9 @@ class Profile:
     `wrapper` is the span a framework puts between the server span and the analyst's
     `invoke_agent`, if any. `conversation` is where the conversation ID is the question ID:
     every question span, the analyst's spans only, or nowhere. `model_failure_span` is the span
-    that fails when the model is unreachable, if the framework opens one. The analyst may run
-    twice for one question, when a run that ends in text gets a reminder to call the answer
-    tool."""
+    that fails when the model is unreachable, if the framework opens one. `absent_metrics` must
+    not appear. The analyst may run twice for one question, when a run that ends in text gets a
+    reminder to call the answer tool."""
 
     question_spans: tuple[str, ...]
     agent_spans: tuple[str, ...]
@@ -87,6 +106,7 @@ class Profile:
     answer_tool_span: str | None = None
     model_failure_span: str | None = "chat"
     server_on_model_spans: bool = True
+    absent_metrics: tuple[str, ...] = ()
 
 
 PROFILES = {
@@ -103,11 +123,10 @@ PROFILES = {
         agent_spans=("invoke_agent", "generate_content"),
         model_span="generate_content",
         metrics=(
-            *GEN_AI_CLIENT_METRICS,
-            "gen_ai.execute_tool.duration",
-            "gen_ai.invoke_agent.duration",
-            "gen_ai.invoke_agent.inference_calls",
-            "gen_ai.invoke_agent.tool_calls",
+            *FRAMEWORK_CLIENT_METRICS,
+            *INFERENCE_TOKEN_METRICS,
+            *AGENT_METRICS,
+            "gen_ai.invoke_workflow.duration",
         ),
         wrapper="invoke_workflow",
         conversation="analyst",
@@ -117,7 +136,7 @@ PROFILES = {
         question_spans=("invoke_agent", "chat", "execute_tool"),
         agent_spans=("invoke_agent", "chat"),
         model_span="chat",
-        metrics=(*GEN_AI_CLIENT_METRICS, "agent_framework.function.invocation.duration"),
+        metrics=(*FRAMEWORK_CLIENT_METRICS, "agent_framework.function.invocation.duration"),
         conversation=None,
         model_failure_span=None,
         server_on_model_spans=False,
@@ -126,15 +145,11 @@ PROFILES = {
         question_spans=("invoke_workflow", "invoke_agent", "chat", "execute_tool"),
         agent_spans=("invoke_agent", "chat"),
         model_span="chat",
-        metrics=(
-            *GEN_AI_CLIENT_METRICS,
-            "gen_ai.execute_tool.duration",
-            "gen_ai.invoke_agent.duration",
-            "gen_ai.invoke_workflow.duration",
-        ),
+        metrics=("gen_ai.client.inference.duration", *INFERENCE_TOKEN_METRICS, *AGENT_METRICS),
         wrapper="invoke_workflow",
         conversation=None,
         model_failure_span=None,
+        absent_metrics=REPLACED_METRICS,
     ),
 }
 
@@ -589,6 +604,8 @@ def verify_metrics(
     emitted = {point.metric for point in telemetry.data_points}
     for name in (*APPLICATION_METRICS, *profile.metrics):
         report.check(name, name in emitted)
+    for name in profile.absent_metrics:
+        report.check(f"{name} absent", name not in emitted)
     recorded = {
         str(point.attributes.get(OUTCOME))
         for point in telemetry.data_points

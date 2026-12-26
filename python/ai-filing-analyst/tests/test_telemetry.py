@@ -1,3 +1,4 @@
+import json
 import logging
 from collections.abc import Iterator
 from unittest.mock import patch
@@ -17,8 +18,9 @@ from filing_analyst.telemetry import (
     CONSOLE_HANDLER_NAME,
     COST_ATTRIBUTE,
     COST_SIMULATED_ATTRIBUTE,
+    DETAILS_EVENT,
     REDACT_ALL_TOKEN,
-    CostAndErrorAttributingSpanExporter,
+    GenAISpanExporter,
     QuestionIdFilter,
     apply_content_capture_setting,
     build_logger_provider,
@@ -52,7 +54,7 @@ def _clear_otel_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def exported() -> Iterator[tuple[TracerProvider, InMemorySpanExporter]]:
     memory = InMemorySpanExporter()
     provider = build_tracer_provider(
-        CostAndErrorAttributingSpanExporter(memory), build_resource(), SimpleSpanProcessor
+        GenAISpanExporter(memory), build_resource(), SimpleSpanProcessor
     )
     yield provider, memory
     provider.shutdown()
@@ -238,6 +240,118 @@ class TestContentCapture:
         )
         span.end()
         assert "orion-9" not in str(dict(_only_span(memory).attributes or {}))
+
+
+PII_TEXT = "Reach jane.doe@example.com at 10.20.30.40"
+PII_VALUES = ("jane.doe@example.com", "10.20.30.40")
+
+
+def _no_pii(value: object) -> bool:
+    return not any(pii in str(value) for pii in PII_VALUES)
+
+
+class TestContentScrubbing:
+    def test_json_text_content_on_a_span_is_scrubbed(
+        self, exported: tuple[TracerProvider, InMemorySpanExporter]
+    ) -> None:
+        provider, memory = exported
+        arguments = json.dumps({"concept": "net_income", "note": PII_TEXT})
+        with provider.get_tracer("test").start_as_current_span("execute_tool query_facts") as span:
+            span.set_attributes(
+                {
+                    "gen_ai.tool.call.arguments": arguments,
+                    "gen_ai.tool.call.result": PII_TEXT,
+                }
+            )
+        attributes = _only_span(memory).attributes or {}
+        assert json.loads(str(attributes["gen_ai.tool.call.arguments"]))["note"] == (
+            "Reach [email] at [ip]"
+        )
+        assert attributes["gen_ai.tool.call.result"] == "Reach [email] at [ip]"
+
+    def test_content_on_span_events_is_scrubbed_and_capped(
+        self, exported: tuple[TracerProvider, InMemorySpanExporter]
+    ) -> None:
+        provider, memory = exported
+        messages = json.dumps(
+            [{"role": "user", "parts": [{"type": "text", "content": PII_TEXT + "x" * 3000}]}]
+        )
+        with provider.get_tracer("test").start_as_current_span("chat") as span:
+            span.add_event(DETAILS_EVENT, {"gen_ai.input.messages": messages})
+        (event,) = _only_span(memory).events
+        content = json.loads(str((event.attributes or {})["gen_ai.input.messages"]))
+        text = content[0]["parts"][0]["content"]
+        assert text.startswith("Reach [email] at [ip]")
+        assert len(text) == 1000
+
+    def test_structured_content_with_a_tool_call_is_scrubbed(
+        self, exported: tuple[TracerProvider, InMemorySpanExporter]
+    ) -> None:
+        provider, memory = exported
+        tool_call = {
+            "type": "tool_call",
+            "name": "query_facts",
+            "arguments": {"concept": "net_income", "note": PII_TEXT},
+        }
+        output = (
+            {"role": "assistant", "parts": ({"type": "text", "content": PII_TEXT}, tool_call)},
+        )
+        with provider.get_tracer("test").start_as_current_span("chat") as span:
+            span.set_attribute("gen_ai.output.messages", output)  # type: ignore[arg-type]
+        attributes = _only_span(memory).attributes or {}
+        assert _no_pii(attributes["gen_ai.output.messages"])
+        assert "[email]" in str(attributes["gen_ai.output.messages"])
+
+    def test_spans_with_no_content_are_left_alone(
+        self, exported: tuple[TracerProvider, InMemorySpanExporter]
+    ) -> None:
+        provider, memory = exported
+        with provider.get_tracer("test").start_as_current_span("execute_tool query_facts") as span:
+            span.set_attribute("gen_ai.tool.call.result", "Answer recorded.")
+        assert (_only_span(memory).attributes or {})["gen_ai.tool.call.result"] == (
+            "Answer recorded."
+        )
+
+
+class TestDetailsEvent:
+    def _emit(self, capture: str, monkeypatch: pytest.MonkeyPatch) -> list[object]:
+        monkeypatch.setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", capture)
+        exporter = InMemoryLogRecordExporter()
+        provider = build_logger_provider(exporter, build_resource())
+        logger = provider.get_logger("opentelemetry.instrumentation.genai.openai")
+        logger.emit(
+            event_name=DETAILS_EVENT,
+            attributes={"gen_ai.operation.name": "chat", "gen_ai.input.messages": PII_TEXT},
+        )
+        logger.emit(body="an application line")
+        provider.force_flush()
+        return [log.log_record for log in exporter.get_finished_logs()]
+
+    @pytest.mark.parametrize("capture", ["false", "NO_CONTENT"])
+    def test_capture_off_drops_the_details_event(
+        self, capture: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        records = self._emit(capture, monkeypatch)
+        assert [getattr(record, "body", None) for record in records] == ["an application line"]
+
+    @pytest.mark.parametrize("capture", ["true", "SPAN_ONLY", "SPAN_AND_EVENT"])
+    def test_capture_on_keeps_the_details_event_scrubbed(
+        self, capture: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        details, _line = self._emit(capture, monkeypatch)
+        attributes = getattr(details, "attributes", None) or {}
+        assert attributes["gen_ai.input.messages"] == "Reach [email] at [ip]"
+
+    def test_the_body_of_a_gen_ai_event_is_scrubbed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT", "true")
+        exporter = InMemoryLogRecordExporter()
+        provider = build_logger_provider(exporter, build_resource())
+        provider.get_logger("framework").emit(
+            event_name="gen_ai.user.message", body={"content": PII_TEXT}
+        )
+        provider.force_flush()
+        (log,) = exporter.get_finished_logs()
+        assert log.log_record.body == {"content": "Reach [email] at [ip]"}
 
 
 class TestResource:

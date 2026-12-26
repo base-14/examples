@@ -14,7 +14,7 @@ FRAMEWORK_TESTS = {
     "strands": ["test_framework_strands.py", "test_api.py", "api_support.py", "scripted_model.py"],
     "google.adk": ["test_framework_adk.py"],
     "agent_framework": ["test_framework_maf.py"],
-    "agents": ["test_framework_openai_agents.py"],
+    "agents": ["test_framework_openai_agents.py", "test_openai_agents_telemetry.py"],
 }
 
 

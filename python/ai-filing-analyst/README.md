@@ -8,8 +8,8 @@ is a fact the company filed with the SEC, cited by the accession number of the f
 checks that before the answer is served. The data comes from the SEC's XBRL APIs, which need no key. Each question is
 one trace, with trace-correlated logs and application metrics exported to base14 Scout.
 
-**Stack**: Python 3.14 · FastAPI 0.163 · Strands Agents 1.65, Google ADK 2.14, Microsoft Agent Framework 1.26 or
-OpenAI Agents SDK 0.24 · PostgreSQL 18 · Ollama (local models) · OpenTelemetry SDK 1.45 · base14 Scout
+**Stack**: Python 3.14 · FastAPI 0.167 · Strands Agents 1.69, Google ADK 2.14, Microsoft Agent Framework 1.27 or
+OpenAI Agents SDK 0.27 · PostgreSQL 18 · Ollama (local models) · OpenTelemetry SDK 1.46 (1.45 on ADK) · base14 Scout
 
 One of the [Python examples](../README.md) in base14's [OpenTelemetry examples](../../README.md) repository. For a
 durable agent on Temporal, read [ai-kyc-onboarding](../ai-kyc-onboarding) (Pydantic AI). Other links are under
@@ -27,7 +27,9 @@ the framework is loaded.
    `PeriodicExportingMetricReader` around the OTLP metric exporter. Set both as the global providers. Every
    framework here reads the global providers, so its spans and metrics carry this resource.
 3. Build a `LoggerProvider` with the OTLP log exporter and add a `LoggingHandler` for it to the root logger. Every
-   record then carries the trace ID and span ID of the span it was written under.
+   record then carries the trace ID and span ID of the span it was written under. The batch processor sits inside
+   `GenAIEventProcessor`, which scrubs captured content from log records and drops the GenAI details event when
+   content capture is off. See [Content capture](#content-capture).
 4. Set `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` and the other standard variables as `.env.example` and
    `compose.yaml` ship them. The resource also carries `base14.filing.framework`, the framework in use.
 
@@ -63,10 +65,15 @@ Each adapter in `src/filing_analyst/frameworks/` then does what its framework ne
 ### OpenAI Agents SDK
 
 - Install `openai-agents`, `opentelemetry-instrumentation-genai-openai-agents` and
-  `opentelemetry-instrumentation-genai-openai`. The models reach Ollama through its OpenAI-compatible `/v1` endpoint.
+  `opentelemetry-instrumentation-genai-openai` (1.4b0, with `opentelemetry-util-genai` 1.4b0). They need
+  `opentelemetry-api` 1.46 or later. The models reach Ollama through its OpenAI-compatible `/v1` endpoint.
 - Call `OpenAIAgentsInstrumentor().instrument(disable_openai_trace_export=True)`. It replaces the SDK's trace
   processors with its own, so the SDK's exporter to OpenAI is removed. `OpenAIInstrumentor().instrument()` adds the
   model-call spans.
+- Pass `RunConfig(workflow_name="filing_question")` to each run. The instrumentation records the workflow name as
+  `gen_ai.agent.name` on `invoke_workflow` and on its `gen_ai.invoke_agent.duration` point.
+- The OpenAI instrumentation emits a `gen_ai.client.inference.operation.details` log record per model call whenever
+  a logger provider is set. `GenAIEventProcessor` drops it when content capture is off.
 - The model-call spans report the provider as `openai`. The exporter in `telemetry.py` sets `gen_ai.provider.name` to
   `ollama` on every model-call span, for every framework.
 - `AgentRunAttributesProcessor` adds the question's attributes, as for ADK.
@@ -254,7 +261,8 @@ It reads the collector's `debug` output and self-metrics for the run and checks,
 an exported span and carrying the question ID, both agents nested as described below with the trace attributes on
 every GenAI span, tokens and cost on each completed model span, and each scenario's failure shape. It reads the
 framework from the run file and checks that framework's span names and metrics. It also checks that every
-application and framework metric has data points, and that the Scout exporter sent spans, log records and
+application and framework metric has data points, that an OpenAI Agents run has none of the metric names
+outside semconv-genai v0.1.0, and that the Scout exporter sent spans, log records and
 metric points with no failures. Do not restart the collector between the run and the verification, since its
 self-metrics reset on restart.
 
@@ -313,7 +321,7 @@ POST /questions                                POST /questions
 
 OpenAI Agents SDK
 POST /questions
-|-- invoke_workflow Agent workflow
+|-- invoke_workflow filing_question
 |   `-- invoke_agent analyst
 |       |-- chat qwen3.5:9B
 |       |-- execute_tool rank_among_filers
@@ -348,12 +356,12 @@ All under `base14.`, since semconv owns `gen_ai.*`.
 | Model spans (`chat`, `generate_content`) | `base14.gen_ai.cost`, `base14.gen_ai.cost.simulated`, and `gen_ai.provider.name` set to `ollama`. |
 | Any span with error status | `error.type`. |
 
-Strands records the exception on a failed span but sets no `error.type`, so `CostAndErrorAttributingSpanExporter` in
+Strands records the exception on a failed span but sets no `error.type`, so `GenAISpanExporter` in
 `telemetry.py` adds it on the way to the OTLP exporter: from the first recorded exception, then from the HTTP status
 code, then `_OTHER`. A recorded exception also replaces an `_OTHER` that an instrumentation set. Strands wraps event
 loop failures in `EventLoopException`, and the exporter reports the cause instead. The same exporter computes the
-cost, and sets `gen_ai.provider.name` to `ollama` on model spans, since LiteLLM and the OpenAI instrumentation report
-their own names.
+cost, sets `gen_ai.provider.name` to `ollama` on model spans, since LiteLLM and the OpenAI instrumentation report
+their own names, and scrubs captured content. See [Content capture](#content-capture).
 
 On ADK, MAF and OpenAI Agents, `AgentRunAttributesProcessor` in `telemetry.py` adds the question's attributes to each
 GenAI span as it starts. The adapter sets them in a context variable around the run, and the processor picks the
@@ -366,7 +374,8 @@ agent's prompt version and digest from the span's agent name or model.
 
 Strands emits `invoke_agent <agent>` per run, `execute_event_loop_cycle` per model turn, `chat` per model call and
 `execute_tool <tool>` per tool call. ADK adds `invoke_workflow` around each agent run. OpenAI
-Agents adds `invoke_workflow` per run. The keys worth knowing, as Strands records them:
+Agents adds `invoke_workflow filing_question` per run, with `gen_ai.agent.name` set to `filing_question`. The keys
+worth knowing, as Strands records them:
 
 - `gen_ai.agent.name` is `analyst` or `ranking`, and `gen_ai.agent.tools` lists the agent's tools.
 - `gen_ai.request.model` is the Ollama tag.
@@ -427,14 +436,23 @@ Defined in `src/filing_analyst/app_metrics.py`.
 
 ### Framework metrics
 
-Each framework records its own metrics through the global meter provider:
+The example writes no `gen_ai.*` metrics itself. Each framework records its own through the global meter provider,
+under the names it chooses:
 
 | Framework | Metrics |
 | --- | --- |
 | Strands | `strands.event_loop.cycle_count`, `strands.event_loop.start_cycle`, `strands.event_loop.end_cycle`, `strands.event_loop.cycle_duration`, `strands.event_loop.latency`, `strands.event_loop.input.tokens`, `strands.event_loop.output.tokens`, `strands.model.time_to_first_token`, `strands.tool.call_count`, `strands.tool.success_count`, `strands.tool.error_count`, `strands.tool.duration`. |
-| ADK | `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, `gen_ai.execute_tool.duration`, `gen_ai.invoke_agent.duration`, `gen_ai.invoke_agent.inference_calls`, `gen_ai.invoke_agent.tool_calls`. |
+| ADK | `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, `gen_ai.client.inference.operation.input_tokens`, `gen_ai.client.inference.operation.output_tokens`, `gen_ai.client.inference.usage.input_tokens`, `gen_ai.client.inference.usage.output_tokens`, `gen_ai.client.inference.usage.cache_read.input_tokens`, `gen_ai.client.inference.usage.cache_write.input_tokens`, `gen_ai.client.inference.usage.reasoning.output_tokens`, `gen_ai.execute_tool.duration`, `gen_ai.invoke_agent.duration`, `gen_ai.invoke_agent.inference_calls`, `gen_ai.invoke_agent.tool_calls`, `gen_ai.invoke_workflow.duration`. |
 | MAF | `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, `agent_framework.function.invocation.duration`. |
-| OpenAI Agents | `gen_ai.client.operation.duration`, `gen_ai.client.token.usage`, `gen_ai.execute_tool.duration`, `gen_ai.invoke_agent.duration`, `gen_ai.invoke_workflow.duration`. |
+| OpenAI Agents | `gen_ai.client.inference.duration`, `gen_ai.client.inference.operation.input_tokens`, `gen_ai.client.inference.operation.output_tokens`, `gen_ai.client.inference.usage.input_tokens`, `gen_ai.client.inference.usage.output_tokens`, `gen_ai.invoke_agent.duration`, `gen_ai.invoke_agent.inference_calls`, `gen_ai.invoke_agent.tool_calls`, `gen_ai.execute_tool.duration`. |
+
+On OpenAI Agents the names follow semconv-genai v0.1.0 (2026-11-21), development stability. The OpenAI
+instrumentation records the model-call metrics, split into token histograms per call and usage counters by
+`gen_ai.token.modality`; a call that reports zero tokens adds nothing to the counter. The OpenAI Agents
+instrumentation records the agent and tool metrics. `gen_ai.invoke_agent.duration` has a point per agent run
+(`gen_ai.operation.name` `invoke_agent`) and per workflow (`invoke_workflow`, agent name `filing_question`). ADK
+records the v0.1.0 token metrics beside `gen_ai.client.operation.duration` and `gen_ai.client.token.usage`, names
+semconv-genai v0.1.0 does not define, and MAF records only those two names.
 
 FastAPI's native telemetry adds `http.server.*`, and the httpx instrumentation `http.client.duration`.
 
@@ -450,9 +468,20 @@ are recorded either way.
   sets to match.
 - MAF records content only with `enable_sensitive_data`, which the adapter sets from the variable.
 - The OpenAI instrumentations take a mode rather than `true`. The adapter maps `true` to `SPAN_ONLY` and `false` to
-  `NO_CONTENT` before instrumenting.
+  `NO_CONTENT` before instrumenting. They record content as structured values (messages with their parts, tool call
+  arguments as a mapping); the other frameworks record it as JSON text.
 
-`OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` (4096) caps each attribute value, since tool results can be long.
+Captured content is scrubbed on the way out, whatever the framework. `GenAISpanExporter` scrubs the content
+attributes of spans and span events, and `GenAIEventProcessor` scrubs those of log records and the body of GenAI
+events. Every string inside structured content or JSON text is scrubbed of email addresses, IPv4 addresses, phone
+numbers, bearer tokens and API keys. Message text is capped per text value: 1000 characters in `gen_ai.input.messages`, 2000 in
+`gen_ai.output.messages` and 500 in `gen_ai.system_instructions`, the limits in
+`_shared/llm-gateway-contract.yaml`.
+
+With capture off, `GenAIEventProcessor` drops the `gen_ai.client.inference.operation.details` log record. With
+`SPAN_ONLY` the record is exported without content, since the content is on the span.
+
+`OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` (4096) caps each attribute value as it is set, since tool results can be long.
 
 ## SEC data
 
@@ -539,8 +568,9 @@ Dockerfile's `uvicorn` command binds the API to port 8000.
 
 ## Known gaps
 
-Checked on 2026-12-08 against the versions in `uv.lock`, and on 2026-12-06 for ADK. Each list says what the framework
-emits on its own, and what this example had to add or cannot fix.
+Checked on 2026-12-08 against the versions in `uv.lock`, on 2026-12-06 for ADK, and on 2026-12-25 for the ADK
+metrics and the OpenAI Agents instrumentations. Each list says what the framework emits on its own, and what this
+example had to add or cannot fix.
 
 ### Strands Agents 1.69.0
 
@@ -568,6 +598,12 @@ emits on its own, and what this example had to add or cannot fix.
   module path.
 - **A cancelled run has no error status.** A run stopped by the wall-clock budget ends `invoke_agent` and
   `invoke_workflow` unset; only `gen_ai.invoke_workflow.duration` records `CancelledError`.
+- **Metric names inside and outside v0.1.0 side by side.** ADK records `gen_ai.client.operation.duration` and
+  `gen_ai.client.token.usage` beside the semconv-genai v0.1.0 token histograms and usage counters, keeps
+  `gen_ai.invoke_workflow.duration` for workflows, and records no `gen_ai.client.inference.duration`.
+- **Usage counters receive zero.** ADK adds 0 to `gen_ai.client.inference.usage.cache_read.input_tokens`,
+  `cache_write.input_tokens` and `reasoning.output_tokens` on every model call when Ollama reports no such tokens,
+  where semconv-genai v0.1.0 records only positive counts.
 - **The ranking agent has its own conversation ID.** ADK runs the agent tool in a new session, so its spans carry
   that session's UUID rather than the question ID.
 - **A failed tool has `error.type` `TOOL_ERROR`** and no `gen_ai.tool.status`.
@@ -576,7 +612,7 @@ emits on its own, and what this example had to add or cannot fix.
 - **`bad_output` is applied after the run.** `set_model_response` succeeds, and validation fails on the rewritten
   answer.
 
-### Microsoft Agent Framework 1.26.0
+### Microsoft Agent Framework 1.27.0
 
 - **`server.address` on `chat` spans and metrics is the full URL**, `http://host.docker.internal:11434`, and MAF
   sets no `server.port`. `invoke_agent` has neither. The span processor here adds `server.port`, and the address on
@@ -588,7 +624,7 @@ emits on its own, and what this example had to add or cannot fix.
 - **`agent-framework-ollama` is a beta.** It requires `ollama` 0.5.3 or later and below 0.7.
 - **`bad_output` is applied after the run.** `FilingAnswer` succeeds, and validation fails on the rewritten answer.
 
-### OpenAI Agents SDK 0.26.2
+### OpenAI Agents SDK 0.27.0
 
 - **The instrumentation sets `error.type` `_OTHER`** on a failed `invoke_agent` and `execute_tool`, and on their
   duration metrics, with no exception. The run hooks record the exception on `invoke_agent`, and the exporter here
@@ -672,7 +708,8 @@ ai-filing-analyst/
 |   |-- sec_client.py            rate limit, retries, back-off, SEC faults
 |   |-- loader.py                loads a company's facts from the cache or the SEC
 |   |-- model_faults.py          model faults for the scenarios
-|   |-- telemetry.py             providers, logging, derived span attributes
+|   |-- telemetry.py             providers, logging, derived span attributes, content scrubbing
+|   |-- pii.py                   PII scrubbing and per-value caps for captured content
 |   `-- app_metrics.py           application metrics
 `-- tests/
 ```
@@ -688,4 +725,5 @@ ai-filing-analyst/
 - [Strands Agents traces](https://strandsagents.com/docs/user-guide/sdk/observability-evaluation/traces/).
 - [SEC EDGAR APIs](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) and
   [accessing EDGAR data](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data).
-- [OpenTelemetry GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/).
+- [OpenTelemetry GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/), and
+  [semconv-genai v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0).

@@ -5,7 +5,8 @@ Run hooks carry the shared call budget and the injected faults; the ranking tool
 extractor carries the ranking report. The analyst answers by calling a `FilingAnswer` tool,
 which ends the run, rather than through `output_type`: Ollama applies the resulting
 `response_format` on every call, which leaves the model no way to call a tool. The instrumentor replaces the SDK's own trace exporter,
-so no trace goes to OpenAI.
+so no trace goes to OpenAI. Each run is named `filing_question`, which the instrumentation
+records as the workflow's `gen_ai.agent.name`.
 """
 
 import asyncio
@@ -21,6 +22,7 @@ from agents import (
     ModelBehaviorError,
     ModelSettings,
     OpenAIChatCompletionsModel,
+    RunConfig,
     RunContextWrapper,
     RunHooks,
     Runner,
@@ -77,6 +79,8 @@ if TYPE_CHECKING:
 FINISH_RULE = ANSWER_FINISH_RULE
 OLLAMA_API_KEY = "ollama"
 MAX_TURNS = 100
+WORKFLOW_NAME = "filing_question"
+RUN_CONFIG = RunConfig(workflow_name=WORKFLOW_NAME)
 
 type ModelFactory = Callable[[str], Model]
 
@@ -203,12 +207,20 @@ class OpenAIAgentsFramework:
     ) -> None:
         """A run that ends in text gets one reminder to call the answer tool, as Strands does."""
         result = await Runner.run(
-            analyst, question_prompt(request), hooks=hooks, max_turns=MAX_TURNS
+            analyst,
+            question_prompt(request),
+            hooks=hooks,
+            max_turns=MAX_TURNS,
+            run_config=RUN_CONFIG,
         )
         if sink.answer is None:
             reminder: TResponseInputItem = {"role": "user", "content": ANSWER_REMINDER}
             await Runner.run(
-                analyst, [*result.to_input_list(), reminder], hooks=hooks, max_turns=MAX_TURNS
+                analyst,
+                [*result.to_input_list(), reminder],
+                hooks=hooks,
+                max_turns=MAX_TURNS,
+                run_config=RUN_CONFIG,
             )
 
     async def run(

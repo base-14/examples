@@ -6,7 +6,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from filing_analyst.telemetry import (
     AgentRunAttributesProcessor,
-    CostAndErrorAttributingSpanExporter,
+    GenAISpanExporter,
 )
 
 
@@ -21,9 +21,7 @@ def captured_spans() -> InMemorySpanExporter:
         _memory = InMemorySpanExporter()
         provider = TracerProvider(resource=Resource.create({"service.name": "test"}))
         provider.add_span_processor(AgentRunAttributesProcessor())
-        provider.add_span_processor(
-            SimpleSpanProcessor(CostAndErrorAttributingSpanExporter(_memory))
-        )
+        provider.add_span_processor(SimpleSpanProcessor(GenAISpanExporter(_memory)))
         trace.set_tracer_provider(provider)
     _memory.clear()
     return _memory
