@@ -2,6 +2,8 @@
 
 This document describes the conceptual design for observability dashboards. These designs are implementation-agnostic and can be adapted to any visualization platform (Grafana, Datadog, Scout, custom).
 
+The metric queries use the semconv-genai v0.1.0 metric names and are pending a check against Scout.
+
 ---
 
 ## Dashboard 1: Token Usage
@@ -55,14 +57,14 @@ This document describes the conceptual design for observability dashboards. Thes
 
 | Panel | Type | Data Source | Purpose |
 |-------|------|-------------|---------|
-| Total Tokens | Stat/KPI | `gen_ai.client.token.usage` sum | Total consumption at a glance |
-| Input Tokens | Stat/KPI | `gen_ai.client.token.usage` where `token.type=input` | Prompt size monitoring |
-| Output Tokens | Stat/KPI | `gen_ai.client.token.usage` where `token.type=output` | Completion size monitoring |
+| Total Tokens | Stat/KPI | `gen_ai.client.inference.operation.input_tokens` and `.output_tokens` sum | Total consumption at a glance |
+| Input Tokens | Stat/KPI | `gen_ai.client.inference.operation.input_tokens` | Prompt size monitoring |
+| Output Tokens | Stat/KPI | `gen_ai.client.inference.operation.output_tokens` | Completion size monitoring |
 | Output/Input Ratio | Stat/KPI | Calculated | Efficiency metric |
 | Tokens by Model | Donut | Group by `gen_ai.request.model` | Model usage distribution |
 | Tokens by Provider | Donut | Group by `gen_ai.provider.name` | Provider comparison |
 | Tokens by Agent | Donut | Group by `gen_ai.agent.name` | Agent consumption |
-| Input vs Output Time Series | Line | Split by `gen_ai.token.type` | Usage patterns over time |
+| Input vs Output Time Series | Line | Split by input and output token histogram | Usage patterns over time |
 | Tokens by Model (Stacked) | Stacked Area | Group by `gen_ai.request.model` | Model trends |
 | Token Distribution | Histogram | Bucket data | Request size patterns |
 | Avg Tokens by Agent | Bar Chart | Avg per agent | Identify verbose agents |
@@ -457,12 +459,13 @@ This document describes the conceptual design for observability dashboards. Thes
 
 ## Data Requirements Summary
 
-### Metrics (from `gen_ai.client` meter)
+### Metrics
 
 | Metric Name | Type | Key Attributes |
 |-------------|------|----------------|
-| `gen_ai.client.token.usage` | Histogram | model, provider, agent, token.type |
-| `gen_ai.client.operation.duration` | Histogram | model, provider, agent |
+| `gen_ai.client.inference.operation.input_tokens` | Histogram | model, provider |
+| `gen_ai.client.inference.operation.output_tokens` | Histogram | model, provider |
+| `gen_ai.client.inference.duration` | Histogram | model, provider |
 | `base14.gen_ai.cost` | Counter | model, provider, agent, base14.campaign_id |
 
 ### Spans

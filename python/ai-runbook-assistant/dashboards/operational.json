@@ -34,7 +34,7 @@
         "overrides": []
       },
       "options": {"colorMode": "value", "graphMode": "area", "textMode": "auto", "reduceOptions": {"calcs": ["sum"], "fields": "", "values": false}},
-      "targets": [{"rawSql": "SELECT $timeSeries as t, sum(Sum) as \"Total Tokens\" FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.token.usage' $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) $conditionalTest(AND Attributes['gen_ai.provider.name'] IN (${provider:singlequote}), $provider) GROUP BY t ORDER BY t", "refId": "A", "format": "time_series"}]
+      "targets": [{"rawSql": "SELECT $timeSeries as t, sum(Sum) as \"Total Tokens\" FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName IN ('gen_ai.client.inference.operation.input_tokens', 'gen_ai.client.inference.operation.output_tokens') $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) $conditionalTest(AND Attributes['gen_ai.provider.name'] IN (${provider:singlequote}), $provider) GROUP BY t ORDER BY t", "refId": "A", "format": "time_series"}]
     },
     {
       "id": 3,
@@ -46,7 +46,7 @@
         "overrides": []
       },
       "options": {"colorMode": "value", "graphMode": "area", "textMode": "auto", "reduceOptions": {"calcs": ["sum"], "fields": "", "values": false}},
-      "targets": [{"rawSql": "SELECT $timeSeries as t, sum(Sum) as \"Input Tokens\" FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.token.type'] = 'input' $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) GROUP BY t ORDER BY t", "refId": "A", "format": "time_series"}]
+      "targets": [{"rawSql": "SELECT $timeSeries as t, sum(Sum) as \"Input Tokens\" FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.inference.operation.input_tokens' $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) GROUP BY t ORDER BY t", "refId": "A", "format": "time_series"}]
     },
     {
       "id": 4,
@@ -58,7 +58,7 @@
         "overrides": []
       },
       "options": {"colorMode": "value", "graphMode": "area", "textMode": "auto", "reduceOptions": {"calcs": ["sum"], "fields": "", "values": false}},
-      "targets": [{"rawSql": "SELECT $timeSeries as t, sum(Sum) as \"Output Tokens\" FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.token.type'] = 'output' $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) GROUP BY t ORDER BY t", "refId": "A", "format": "time_series"}]
+      "targets": [{"rawSql": "SELECT $timeSeries as t, sum(Sum) as \"Output Tokens\" FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.inference.operation.output_tokens' $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) GROUP BY t ORDER BY t", "refId": "A", "format": "time_series"}]
     },
     {
       "id": 5,
@@ -70,7 +70,7 @@
         "overrides": []
       },
       "options": {"colorMode": "value", "graphMode": "none", "textMode": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"rawSql": "SELECT sumIf(Sum, Attributes['gen_ai.token.type'] = 'output') / nullIf(sumIf(Sum, Attributes['gen_ai.token.type'] = 'input'), 0) as ratio FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.token.usage' $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model)", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT sumIf(Sum, MetricName = 'gen_ai.client.inference.operation.output_tokens') / nullIf(sumIf(Sum, MetricName = 'gen_ai.client.inference.operation.input_tokens'), 0) as ratio FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName IN ('gen_ai.client.inference.operation.input_tokens', 'gen_ai.client.inference.operation.output_tokens') $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model)", "refId": "A", "format": "table"}]
     },
     {
       "id": 6,
@@ -79,7 +79,7 @@
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 5},
       "fieldConfig": {"defaults": {}, "overrides": []},
       "options": {"legend": {"displayMode": "table", "placement": "right", "values": ["value", "percent"]}, "pieType": "donut", "reduceOptions": {"calcs": ["sum"], "fields": "", "values": false}, "tooltip": {"mode": "single"}},
-      "targets": [{"rawSql": "SELECT Attributes['gen_ai.request.model'] as model, sum(Sum) as tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.token.usage' $conditionalTest(AND Attributes['gen_ai.provider.name'] IN (${provider:singlequote}), $provider) GROUP BY model ORDER BY tokens DESC", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT Attributes['gen_ai.request.model'] as model, sum(Sum) as tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName IN ('gen_ai.client.inference.operation.input_tokens', 'gen_ai.client.inference.operation.output_tokens') $conditionalTest(AND Attributes['gen_ai.provider.name'] IN (${provider:singlequote}), $provider) GROUP BY model ORDER BY tokens DESC", "refId": "A", "format": "table"}]
     },
     {
       "id": 7,
@@ -88,7 +88,7 @@
       "gridPos": {"h": 8, "w": 8, "x": 8, "y": 5},
       "fieldConfig": {"defaults": {}, "overrides": []},
       "options": {"legend": {"displayMode": "table", "placement": "right", "values": ["value", "percent"]}, "pieType": "donut", "reduceOptions": {"calcs": ["sum"], "fields": "", "values": false}, "tooltip": {"mode": "single"}},
-      "targets": [{"rawSql": "SELECT Attributes['gen_ai.provider.name'] as provider, sum(Sum) as tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.token.usage' $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) GROUP BY provider ORDER BY tokens DESC", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT Attributes['gen_ai.provider.name'] as provider, sum(Sum) as tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName IN ('gen_ai.client.inference.operation.input_tokens', 'gen_ai.client.inference.operation.output_tokens') $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) GROUP BY provider ORDER BY tokens DESC", "refId": "A", "format": "table"}]
     },
     {
       "id": 8,
@@ -97,7 +97,7 @@
       "gridPos": {"h": 8, "w": 8, "x": 16, "y": 5},
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 20, "lineWidth": 2, "pointSize": 5, "showPoints": "auto"}, "unit": "short"}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"rawSql": "$columns(Attributes['gen_ai.token.type'] as token_type, sum(Sum) as tokens) FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.token.usage' $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) GROUP BY t, token_type ORDER BY t", "refId": "A", "format": "time_series"}]
+      "targets": [{"rawSql": "$columns(if(MetricName = 'gen_ai.client.inference.operation.input_tokens', 'input', 'output') as token_type, sum(Sum) as tokens) FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName IN ('gen_ai.client.inference.operation.input_tokens', 'gen_ai.client.inference.operation.output_tokens') $conditionalTest(AND Attributes['gen_ai.request.model'] IN (${model:singlequote}), $model) GROUP BY t, token_type ORDER BY t", "refId": "A", "format": "time_series"}]
     },
     {
       "collapsed": false,
@@ -152,7 +152,7 @@
         "overrides": []
       },
       "options": {"colorMode": "value", "graphMode": "none", "textMode": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"rawSql": "SELECT c.total_cost / nullIf(t.total_tokens, 0) * 1000 as cost_per_1k FROM (SELECT argMax(Value, TimeUnix) - argMin(Value, TimeUnix) as total_cost FROM infraspec.otel_metrics_sum WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'base14.gen_ai.cost') c, (SELECT sum(Sum) as total_tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'gen_ai.client.token.usage') t", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT c.total_cost / nullIf(t.total_tokens, 0) * 1000 as cost_per_1k FROM (SELECT argMax(Value, TimeUnix) - argMin(Value, TimeUnix) as total_cost FROM infraspec.otel_metrics_sum WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName = 'base14.gen_ai.cost') c, (SELECT sum(Sum) as total_tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName = 'ai-runbook-assistant' AND MetricName IN ('gen_ai.client.inference.operation.input_tokens', 'gen_ai.client.inference.operation.output_tokens')) t", "refId": "A", "format": "table"}]
     },
     {
       "id": 14,

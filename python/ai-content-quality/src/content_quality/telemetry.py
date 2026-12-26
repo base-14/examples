@@ -19,7 +19,11 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
-from content_quality.genai_spans import GenAISpanExporter, LLMCallAttributesProcessor
+from content_quality.genai_spans import (
+    GenAIEventProcessor,
+    GenAISpanExporter,
+    LLMCallAttributesProcessor,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -39,8 +43,9 @@ def setup_telemetry(
 
     5. The OpenTelemetry GenAI instrumentations for the OpenAI, Anthropic and Google
        Gen AI SDKs, which LlamaIndex's integrations call. They record a `chat {model}`
-       span and the gen_ai.client.* metrics per call. `genai_spans.py` adds the request
-       context, the provider for Ollama, the cost and PII scrubbing to those spans.
+       span, the gen_ai.client.inference.* metrics and a details event per call.
+       `genai_spans.py` adds the request context, the provider for Ollama, the cost and
+       PII scrubbing to those spans, and handles the details event.
 
     Args:
         service_name: Service identifier for all telemetry
@@ -80,10 +85,12 @@ def setup_telemetry(
     metric_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
     metrics.set_meter_provider(metric_provider)
 
-    # Logs
+    # Logs. GenAIEventProcessor handles the instrumentations' details event.
     log_provider = LoggerProvider(resource=resource)
     log_provider.add_log_record_processor(
-        BatchLogRecordProcessor(OTLPLogExporter(endpoint=f"{otlp_endpoint}/v1/logs"))
+        GenAIEventProcessor(
+            BatchLogRecordProcessor(OTLPLogExporter(endpoint=f"{otlp_endpoint}/v1/logs"))
+        )
     )
     logs.set_logger_provider(log_provider)
     logging.getLogger().addHandler(LoggingHandler(level=logging.INFO, logger_provider=log_provider))
@@ -96,7 +103,7 @@ def setup_telemetry(
     # Auto-instrumentation: logging (adds trace_id/span_id to log records)
     LoggingInstrumentor().instrument(set_logging_format=True)
 
-    # GenAI: one `chat {model}` span per SDK call, plus the gen_ai.client.* metrics.
+    # GenAI: one `chat {model}` span per SDK call, plus the gen_ai.client.inference.* metrics.
     from opentelemetry.instrumentation.genai.anthropic import AnthropicInstrumentor
     from opentelemetry.instrumentation.genai.openai import OpenAIInstrumentor
     from opentelemetry.instrumentation.google_genai import GoogleGenAiSdkInstrumentor

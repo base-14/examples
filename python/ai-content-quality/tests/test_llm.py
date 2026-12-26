@@ -17,6 +17,7 @@ from content_quality.services.llm import (
     _strip_markdown_json,
     create_llm,
 )
+from tests.telemetry_capture import content_strings
 
 
 class FakeResult(BaseModel):
@@ -562,6 +563,7 @@ async def test_captured_content_is_scrubbed(span_exporter, capture_content) -> N
         await client.generate_structured(template, FakeResult, "x", endpoint="/review")
 
     (span,) = [s for s in span_exporter.get_finished_spans() if s.name == "chat qwen3.5:9B"]
-    assert "[EMAIL]" in span.attributes["gen_ai.input.messages"]
-    assert "john@example.com" not in span.attributes["gen_ai.input.messages"]
-    assert "jane@example.com" not in span.attributes["gen_ai.output.messages"]
+    text = " ".join(content_strings(span.attributes))
+    assert "[EMAIL]" in text
+    assert "john@example.com" not in text
+    assert "jane@example.com" not in text

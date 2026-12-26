@@ -6,7 +6,8 @@ metrics that reach the in-memory exporters. The spans come from the OpenTelemetr
 GenAI instrumentations, so two things differ from the vectors, which were written
 for one hand-written span per call: every retry attempt is its own span, and a
 failed attempt's `error.type` is the SDK's exception class, such as
-`ServiceUnavailableError` for a 503, not `Exception`.
+`ServiceUnavailableError` for a 503, not `Exception`. Metrics are read from the
+delta reader, so each test sees only the data points its own run wrote.
 """
 
 import json
@@ -14,19 +15,23 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import anthropic
+import httpx2
+import openai
 import pytest
 from opentelemetry import trace
-from opentelemetry.sdk.metrics.export import Histogram, Sum
 from opentelemetry.trace import SpanKind, StatusCode
+from tenacity import wait_none
 
-from sales_intelligence.llm import LLMClient
-from tests.conftest import METRIC_READER
+from sales_intelligence.genai_spans import CONTENT_LIMITS, LLMCallAttributes, llm_call_attributes
+from sales_intelligence.llm import AnthropicProvider, LLMClient, OpenAIProvider
 from tests.sdk_transports import (
     anthropic_message,
     anthropic_responses,
     openai_completion,
     openai_responses,
 )
+from tests.telemetry_capture import Points, content_strings
 
 
 VECTORS_DIR = Path(__file__).parents[3] / "_shared" / "test-vectors"
@@ -38,44 +43,6 @@ def load_vector(name: str) -> dict[str, Any]:
     with (VECTORS_DIR / name).open() as f:
         data: dict[str, Any] = json.load(f)
     return data
-
-
-def metric_total(name: str, attrs: dict[str, Any]) -> float:
-    """Cumulative value of a counter or histogram, over points matching attrs."""
-    total = 0.0
-    data = METRIC_READER.get_metrics_data()
-    if data is None:
-        return total
-    for resource_metrics in data.resource_metrics:
-        for scope_metrics in resource_metrics.scope_metrics:
-            for metric in scope_metrics.metrics:
-                if metric.name != name:
-                    continue
-                for point in metric.data.data_points:
-                    if any(point.attributes.get(k) != v for k, v in attrs.items()):
-                        continue
-                    if isinstance(metric.data, Sum):
-                        total += point.value
-                    elif isinstance(metric.data, Histogram):
-                        total += point.sum
-    return total
-
-
-def metric_count(name: str, attrs: dict[str, Any]) -> int:
-    """Number of histogram observations over points matching attrs."""
-    count = 0
-    data = METRIC_READER.get_metrics_data()
-    if data is None:
-        return count
-    for resource_metrics in data.resource_metrics:
-        for scope_metrics in resource_metrics.scope_metrics:
-            for metric in scope_metrics.metrics:
-                if metric.name != name or not isinstance(metric.data, Histogram):
-                    continue
-                for point in metric.data.data_points:
-                    if all(point.attributes.get(k) == v for k, v in attrs.items()):
-                        count += point.count
-    return count
 
 
 def client_for(setup: dict[str, Any]) -> LLMClient:
@@ -125,6 +92,12 @@ def assert_attributes(span: Any, expected: dict[str, Any]) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_retry_wait(monkeypatch):
+    for provider in (AnthropicProvider, OpenAIProvider):
+        monkeypatch.setattr(provider.generate.retry, "wait", wait_none())
+
+
+@pytest.fixture(autouse=True)
 def api_keys():
     """Providers are built on first use, after `client_for` has returned."""
     with patch("sales_intelligence.llm._get_api_key", return_value="test-key"):
@@ -145,6 +118,36 @@ def model_spans(spans: Any, name: str) -> list[Any]:
     return [s for s in spans if s.name == name]
 
 
+def assert_usage_counters(points: Points, vector: dict[str, Any]) -> None:
+    """Each usage counter holds exactly the vector's records, so no record means no point."""
+    for counter in vector["expected_usage_counters"]:
+        name = counter["name"]
+        assert len(points.attributes(name)) == len(counter["records"]), name
+        for record in counter["records"]:
+            assert points.of(name, record["attrs"]) == [pytest.approx(record["value"])], name
+
+
+def assert_token_histograms(points: Points, vector: dict[str, Any]) -> None:
+    for metric in vector["expected_metrics"]:
+        if not metric["name"].startswith("gen_ai.client.inference.operation."):
+            continue
+        for record in metric["records"]:
+            assert points.of(metric["name"], record.get("attrs")) == [
+                pytest.approx(record["value"])
+            ], metric["name"]
+
+
+def setup_from_input(request: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "provider": request["provider"],
+        "model": request["model"],
+        "fallback_provider": "openai",
+        "fallback_model": "gpt-4.1-mini",
+        "temperature": request["temperature"],
+        "max_tokens": request["max_tokens"],
+    }
+
+
 class TestChatCompletionVector:
     """_shared/test-vectors/chat-completion.json"""
 
@@ -152,30 +155,14 @@ class TestChatCompletionVector:
     def vector(self) -> dict[str, Any]:
         return load_vector("chat-completion.json")
 
-    async def test_span_and_metrics(self, vector, span_exporter, content_capture_off):
+    async def test_span_and_metrics(
+        self, vector, span_exporter, delta_metrics, content_capture_off
+    ):
         expected = vector["expected_span"]
         request = vector["input"]
-        setup = {
-            "provider": request["provider"],
-            "model": request["model"],
-            "fallback_provider": "openai",
-            "fallback_model": "gpt-4.1-mini",
-            "temperature": request["temperature"],
-            "max_tokens": request["max_tokens"],
-        }
-        token_attrs = {"gen_ai.request.model": request["model"]}
-        input_attrs = {**token_attrs, "gen_ai.token.type": "input"}
-        output_attrs = {**token_attrs, "gen_ai.token.type": "output"}
-        input_before = metric_total("gen_ai.client.token.usage", input_attrs)
-        output_before = metric_total("gen_ai.client.token.usage", output_attrs)
-        cost_before = metric_total("base14.gen_ai.cost", token_attrs)
-        retries_before = metric_total("base14.gen_ai.retry.count", {})
-        fallbacks_before = metric_total("base14.gen_ai.fallback.count", {})
-        errors_before = metric_total("base14.gen_ai.error.count", {})
-        durations_before = metric_count("gen_ai.client.operation.duration", token_attrs)
 
         with anthropic_responses([anthropic_message(vector["mock_response"])]):
-            result = await client_for(setup).generate(
+            result = await client_for(setup_from_input(request)).generate(
                 prompt=request["prompt"], system=request["system"]
             )
 
@@ -192,44 +179,127 @@ class TestChatCompletionVector:
         }
         assert_attributes(span, expected_attributes)
         assert "gen_ai.request.temperature" not in span.attributes
+        assert content_strings(span.attributes) == [], "content capture is off"
 
-        assert "gen_ai.input.messages" not in span.attributes, "content capture is off"
-
-        assert metric_total("gen_ai.client.token.usage", input_attrs) - input_before == (
-            pytest.approx(vector["mock_response"]["input_tokens"])
-        )
-        assert metric_total("gen_ai.client.token.usage", output_attrs) - output_before == (
-            pytest.approx(vector["mock_response"]["output_tokens"])
-        )
-        assert metric_count("gen_ai.client.operation.duration", token_attrs) == (
-            durations_before + 1
-        )
-        assert metric_total("base14.gen_ai.cost", token_attrs) - cost_before == pytest.approx(
+        points = Points(delta_metrics)
+        assert_token_histograms(points, vector)
+        assert_usage_counters(points, vector)
+        model_attrs = {"gen_ai.request.model": request["model"]}
+        assert points.count("gen_ai.client.inference.duration", model_attrs) == 1
+        assert points.total("base14.gen_ai.cost", model_attrs) == pytest.approx(
             expected["attributes"][COST_ATTRIBUTE], rel=0.01
         )
-
-        assert metric_total("base14.gen_ai.retry.count", {}) == retries_before
-        assert metric_total("base14.gen_ai.fallback.count", {}) == fallbacks_before
-        assert metric_total("base14.gen_ai.error.count", {}) == errors_before
+        for absent in vector["not_expected"]:
+            assert points.of(absent["metric"]) == [], absent["metric"]
+        assert points.of("gen_ai.client.token.usage") == []
+        assert points.of("gen_ai.client.operation.duration") == []
 
     async def test_content_on_span_when_capture_is_on(
         self, vector, span_exporter, content_capture_on
     ):
         request = vector["input"]
-        setup = {
-            "provider": request["provider"],
-            "model": request["model"],
-            "fallback_provider": "openai",
-            "fallback_model": "gpt-4.1-mini",
-        }
 
         with anthropic_responses([anthropic_message(vector["mock_response"])]):
-            await client_for(setup).generate(prompt=request["prompt"], system=request["system"])
+            await client_for(setup_from_input(request)).generate(
+                prompt=request["prompt"], system=request["system"]
+            )
 
         span = find_span(span_exporter.get_finished_spans(), vector["expected_span"]["name"])
-        assert request["prompt"] in span.attributes["gen_ai.input.messages"]
-        assert request["system"] in span.attributes["gen_ai.system_instructions"]
-        assert vector["mock_response"]["content"] in span.attributes["gen_ai.output.messages"]
+        (message,) = span.attributes["gen_ai.input.messages"]
+        assert message["parts"][0]["content"] == request["prompt"]
+        (instruction,) = span.attributes["gen_ai.system_instructions"]
+        assert instruction["content"] == request["system"]
+        (reply,) = span.attributes["gen_ai.output.messages"]
+        assert reply["parts"][0]["content"] == vector["mock_response"]["content"]
+
+    async def test_text_is_capped_per_value(self, vector, span_exporter, content_capture_on):
+        request = vector["input"]
+        mock = {**vector["mock_response"], "content": "y" * 2500}
+
+        with anthropic_responses([anthropic_message(mock)]):
+            await client_for(setup_from_input(request)).generate(
+                prompt="x" * 1500, system="s" * 600
+            )
+
+        span = find_span(span_exporter.get_finished_spans(), vector["expected_span"]["name"])
+        (message,) = span.attributes["gen_ai.input.messages"]
+        assert message["parts"][0]["content"] == "x" * CONTENT_LIMITS["gen_ai.input.messages"]
+        (reply,) = span.attributes["gen_ai.output.messages"]
+        assert reply["parts"][0]["content"] == "y" * CONTENT_LIMITS["gen_ai.output.messages"]
+        (instruction,) = span.attributes["gen_ai.system_instructions"]
+        assert instruction["content"] == "s" * CONTENT_LIMITS["gen_ai.system_instructions"]
+
+
+class TestToolCallContent:
+    """A tool call whose arguments and result carry an IP and an email in nested parts.
+
+    The example's own calls use no tools, so this drives the OpenAI SDK directly; its
+    instrumentation records the tool call parts the same way for any caller.
+    """
+
+    async def test_every_nested_string_is_scrubbed(self, span_exporter, content_capture_on):
+        arguments = json.dumps({"host": "10.1.2.3", "owner": {"email": "oncall@example.com"}})
+        completion = openai_completion(
+            {
+                "response_id": "chatcmpl_tool",
+                "model": "gpt-4.1-mini",
+                "content": None,
+                "finish_reason": "tool_calls",
+                "input_tokens": 30,
+                "output_tokens": 9,
+            }
+        )
+        completion["choices"][0]["message"]["tool_calls"] = [
+            {
+                "id": "call_2",
+                "type": "function",
+                "function": {"name": "lookup_host", "arguments": arguments},
+            }
+        ]
+        transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, json=completion))
+        sdk = openai.AsyncOpenAI(
+            api_key="test-key", max_retries=0, http_client=httpx2.AsyncClient(transport=transport)
+        )
+
+        with llm_call_attributes(LLMCallAttributes(provider="openai")):
+            await sdk.chat.completions.create(
+                model="gpt-4.1-mini",
+                messages=[
+                    {"role": "user", "content": "Who owns 10.1.2.3?"},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "lookup_host", "arguments": arguments},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_1",
+                        "content": "owned by admin@example.com, backup 192.168.1.20",
+                    },
+                ],
+            )
+
+        span = find_span(span_exporter.get_finished_spans(), "chat gpt-4.1-mini")
+        parts = [
+            part
+            for message in span.attributes["gen_ai.input.messages"]
+            for part in message["parts"]
+        ]
+        assert {part["type"] for part in parts} >= {"text", "tool_call", "tool_call_response"}
+        (reply,) = span.attributes["gen_ai.output.messages"]
+        assert [part["type"] for part in reply["parts"]] == ["tool_call"]
+
+        text = " ".join(content_strings(span.attributes))
+        assert "[IP]" in text
+        assert "[EMAIL]" in text
+        for raw in ("10.1.2.3", "192.168.1.20", "oncall@example.com", "admin@example.com"):
+            assert raw not in text, raw
 
 
 class TestChatWithRetryVector:
@@ -239,19 +309,18 @@ class TestChatWithRetryVector:
     def vector(self) -> dict[str, Any]:
         return load_vector("chat-with-retry.json")
 
-    async def test_retry_is_transparent(self, vector, span_exporter, content_capture_off):
+    async def test_retry_is_transparent(
+        self, vector, span_exporter, delta_metrics, content_capture_off
+    ):
         setup = vector["setup"]
         behavior = vector["mock_behavior"]
         expected = vector["expected_span"]
         retry_metric = next(
             m for m in vector["expected_metrics"] if m["name"] == "base14.gen_ai.retry.count"
         )
-        fallbacks_before = metric_total("base14.gen_ai.fallback.count", {})
-        errors_before = metric_total("base14.gen_ai.error.count", {})
 
         assert "raise Exception" in behavior["attempt_1"]
         retry_attrs = {**retry_metric["attrs"], "error.type": "RateLimitError"}
-        retries_before = metric_total("base14.gen_ai.retry.count", retry_attrs)
         with anthropic_responses([429, anthropic_message(behavior["attempt_2"])]):
             result = await client_for(setup).generate(prompt="Hello", system="You are helpful.")
 
@@ -262,12 +331,11 @@ class TestChatWithRetryVector:
         assert succeeded.status.status_code is not StatusCode.ERROR
         assert_attributes(succeeded, expected["attributes"])
 
-        assert (
-            metric_total("base14.gen_ai.retry.count", retry_attrs) - retries_before
-            == retry_metric["value"]
-        )
-        assert metric_total("base14.gen_ai.fallback.count", {}) == fallbacks_before
-        assert metric_total("base14.gen_ai.error.count", {}) == errors_before
+        points = Points(delta_metrics)
+        assert points.total("base14.gen_ai.retry.count", retry_attrs) == retry_metric["value"]
+        for absent in vector["not_expected"]:
+            assert points.of(absent["metric"]) == [], absent["metric"]
+        assert_usage_counters(points, vector)
 
 
 class TestChatWithFallbackVector:
@@ -278,7 +346,7 @@ class TestChatWithFallbackVector:
         return load_vector("chat-with-fallback.json")
 
     async def test_primary_fails_and_fallback_succeeds(
-        self, vector, span_exporter, content_capture_off
+        self, vector, span_exporter, delta_metrics, content_capture_off
     ):
         setup = vector["setup"]
         client_setup = {
@@ -289,19 +357,10 @@ class TestChatWithFallbackVector:
         }
         primary, fallback = vector["expected_spans"]
         metrics_by_name = {m["name"]: m for m in vector["expected_metrics"]}
-
-        retries_before = metric_total("base14.gen_ai.retry.count", {})
-        fallbacks_before = metric_total(
-            "base14.gen_ai.fallback.count", metrics_by_name["base14.gen_ai.fallback.count"]["attrs"]
-        )
         error_attrs = {
             **metrics_by_name["base14.gen_ai.error.count"]["attrs"],
             "error.type": "ServiceUnavailableError",
         }
-        errors_before = metric_total("base14.gen_ai.error.count", error_attrs)
-        primary_tokens_before = metric_total(
-            "gen_ai.client.token.usage", {"gen_ai.request.model": setup["primary_model"]}
-        )
 
         tracer = trace.get_tracer(__name__)
         with (
@@ -336,31 +395,120 @@ class TestChatWithFallbackVector:
             == setup["fallback_provider"]
         )
 
+        points = Points(delta_metrics)
         assert (
-            metric_total("base14.gen_ai.retry.count", {}) - retries_before
+            points.total("base14.gen_ai.retry.count")
             == metrics_by_name["base14.gen_ai.retry.count"]["value"]
         )
+        fallback_metric = metrics_by_name["base14.gen_ai.fallback.count"]
         assert (
-            metric_total(
-                "base14.gen_ai.fallback.count",
-                metrics_by_name["base14.gen_ai.fallback.count"]["attrs"],
-            )
-            - fallbacks_before
-            == metrics_by_name["base14.gen_ai.fallback.count"]["value"]
+            points.total("base14.gen_ai.fallback.count", fallback_metric["attrs"])
+            == fallback_metric["value"]
         )
         assert (
-            metric_total("base14.gen_ai.error.count", error_attrs) - errors_before
+            points.total("base14.gen_ai.error.count", error_attrs)
             == metrics_by_name["base14.gen_ai.error.count"]["value"]
         )
-
-        fallback_tokens = {"gen_ai.request.model": setup["fallback_model"]}
-        assert metric_total(
-            "gen_ai.client.token.usage", {**fallback_tokens, "gen_ai.token.type": "input"}
-        ) == pytest.approx(vector["mock_behavior"]["fallback"]["input_tokens"])
-        assert metric_total("base14.gen_ai.cost", fallback_tokens) > 0
         assert (
-            metric_total(
-                "gen_ai.client.token.usage", {"gen_ai.request.model": setup["primary_model"]}
-            )
-            == primary_tokens_before
+            points.total("base14.gen_ai.cost", {"gen_ai.request.model": setup["fallback_model"]})
+            > 0
         )
+        failed = {"gen_ai.request.model": setup["primary_model"]}
+        assert points.count("gen_ai.client.inference.duration", failed) == 3
+        assert points.count("gen_ai.client.inference.operation.input_tokens", failed) == 3
+        assert points.total("gen_ai.client.inference.operation.input_tokens", failed) == 0
+        assert_usage_counters(points, vector)
+
+
+class TestChatFailedVector:
+    """_shared/test-vectors/chat-failed.json
+
+    The vector has no fallback; the client is built with the fallback equal to the
+    primary, which the vector allows, so it raises after its attempts. The SDK raises
+    its own exception class, which the instrumentation records with its module.
+    """
+
+    @pytest.fixture
+    def vector(self) -> dict[str, Any]:
+        return load_vector("chat-failed.json")
+
+    async def test_failed_call_records_duration_and_no_usage(
+        self, vector, span_exporter, delta_metrics, content_capture_off
+    ):
+        setup = vector["setup"]
+        assert setup["fallback_provider"] is None
+        client_setup = {
+            "provider": setup["provider"],
+            "model": setup["model"],
+            "fallback_provider": setup["provider"],
+            "fallback_model": setup["model"],
+        }
+
+        with (
+            anthropic_responses([503, 503, 503]),
+            pytest.raises(anthropic.ServiceUnavailableError),
+        ):
+            await client_for(client_setup).generate(prompt="Hello", system="You are helpful.")
+
+        spans = model_spans(span_exporter.get_finished_spans(), vector["expected_span"]["name"])
+        assert len(spans) == 3, "one span per attempt"
+        assert all(s.status.status_code is StatusCode.ERROR for s in spans)
+
+        error_type = "anthropic.ServiceUnavailableError"
+        points = Points(delta_metrics)
+        by_name = {m["name"]: m for m in vector["expected_metrics"]}
+        for name in (
+            "gen_ai.client.inference.duration",
+            "gen_ai.client.inference.operation.input_tokens",
+            "gen_ai.client.inference.operation.output_tokens",
+        ):
+            every = by_name[name]["every_record"]
+            expected = {**every["attrs"], "error.type": error_type}
+            assert points.count(name) == 3, name
+            for attrs in points.attributes(name):
+                assert {k: attrs.get(k) for k in expected} == expected, name
+            if "value" in every:
+                assert points.total(name) == every["value"], name
+        assert all(value > 0 for value in points.of("gen_ai.client.inference.duration"))
+        assert (
+            points.total("base14.gen_ai.retry.count")
+            == by_name["base14.gen_ai.retry.count"]["value"]
+        )
+        errors = {
+            **by_name["base14.gen_ai.error.count"]["attrs"],
+            "error.type": "ServiceUnavailableError",
+        }
+        assert points.total("base14.gen_ai.error.count", errors) == 1
+        for absent in vector["not_expected"]:
+            assert points.of(absent["metric"]) == [], absent["metric"]
+        assert_usage_counters(points, vector)
+
+
+class TestChatZeroOutputTokensVector:
+    """_shared/test-vectors/chat-zero-output-tokens.json"""
+
+    @pytest.fixture
+    def vector(self) -> dict[str, Any]:
+        return load_vector("chat-zero-output-tokens.json")
+
+    async def test_zero_count_records_no_counter_point(
+        self, vector, span_exporter, delta_metrics, content_capture_off
+    ):
+        request = vector["input"]
+
+        with anthropic_responses([anthropic_message(vector["mock_response"])]):
+            await client_for(setup_from_input(request)).generate(
+                prompt=request["prompt"], system=request["system"]
+            )
+
+        span = find_span(span_exporter.get_finished_spans(), vector["expected_span"]["name"])
+        expected = vector["expected_span"]["attributes"]
+        assert span.attributes["gen_ai.usage.input_tokens"] == expected["gen_ai.usage.input_tokens"]
+        assert span.attributes["gen_ai.usage.output_tokens"] == 0
+        assert span.attributes[COST_ATTRIBUTE] == pytest.approx(expected[COST_ATTRIBUTE], rel=0.01)
+
+        points = Points(delta_metrics)
+        assert_token_histograms(points, vector)
+        assert_usage_counters(points, vector)
+        for absent in vector["not_expected"]:
+            assert points.of(absent["metric"]) == [], absent["metric"]

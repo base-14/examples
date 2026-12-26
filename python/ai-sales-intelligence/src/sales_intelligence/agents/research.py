@@ -15,6 +15,7 @@ from sqlalchemy import func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnClause
 
+from sales_intelligence.genai_metrics import retrieval_metrics
 from sales_intelligence.models import Connection
 from sales_intelligence.state import AgentState, ProspectData
 
@@ -87,14 +88,17 @@ async def research_agent(state: AgentState, session: AsyncSession) -> AgentState
     )
 
     # The SQLAlchemy instrumentation's Postgres span is a child of this one.
-    with tracer.start_as_current_span(
-        f"retrieval {DATA_SOURCE_ID}",
-        kind=SpanKind.CLIENT,
-        attributes={
-            "gen_ai.operation.name": "retrieval",
-            "gen_ai.data_source.id": DATA_SOURCE_ID,
-        },
-    ) as retrieval_span:
+    with (
+        tracer.start_as_current_span(
+            f"retrieval {DATA_SOURCE_ID}",
+            kind=SpanKind.CLIENT,
+            attributes={
+                "gen_ai.operation.name": "retrieval",
+                "gen_ai.data_source.id": DATA_SOURCE_ID,
+            },
+        ) as retrieval_span,
+        retrieval_metrics(),
+    ):
         result = await session.execute(query)
         connections = result.scalars().all()
         retrieval_span.set_attribute("app.retrieval.chunk_count", len(connections))

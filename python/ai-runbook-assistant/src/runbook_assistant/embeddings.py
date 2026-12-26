@@ -1,8 +1,9 @@
 """Embeddings client that emits an `embeddings {model}` span per call.
 
 LangChain has no callback hook for embeddings, so the vector store's embedding
-client is wrapped here instead. Ollama returns no token counts for embeddings,
-so the span carries the request attributes and the duration metric only.
+client is wrapped here instead. LangChain's embeddings interface returns no token
+counts, so the span carries no usage and the input token histogram records 0, as
+the contract asks when a response has no usage.
 """
 
 import time
@@ -71,4 +72,4 @@ class InstrumentedEmbeddings(Embeddings):
                 attrs["error.type"] = error_type
                 raise
             finally:
-                self._metrics.record_duration(attrs, time.perf_counter() - start)
+                self._metrics.record_embeddings(attrs, time.perf_counter() - start, input_tokens=0)

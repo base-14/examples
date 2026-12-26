@@ -68,7 +68,7 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
     { name = "opentelemetry-api", specifier = "==1.46.1" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.46.1" },
-    { name = "opentelemetry-instrumentation-genai-langchain", specifier = "==1.3b0" },
+    { name = "opentelemetry-instrumentation-genai-langchain", specifier = "==1.4b0" },
     { name = "opentelemetry-instrumentation-httpx", specifier = "==0.67b1" },
     { name = "opentelemetry-instrumentation-logging", specifier = "==0.67b1" },
     { name = "opentelemetry-instrumentation-sqlalchemy", specifier = "==0.67b1" },
@@ -1653,15 +1653,15 @@ wheels = [
 
 [[package]]
 name = "opentelemetry-instrumentation-genai-langchain"
-version = "1.3b0"
+version = "1.4b0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-instrumentation" },
-    { name = "opentelemetry-util-genai" },
+    { name = "opentelemetry-util-genai", extra = ["wrapt"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ef/b0/fbf4f55e9ecad6a45c4598dadcc165c42e27fb4955800f53445993e48b89/opentelemetry_instrumentation_genai_langchain-1.3b0.tar.gz", hash = "sha256:642e64971c871729b91b782845be691b495dc0ccc32907bfc690a4319591f3c8", size = 125356, upload-time = "2026-10-23T03:13:05.321Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/82/9d/55092cfa407598159c049e06c357bd7cbacce2a7576955479aadd3984f0e/opentelemetry_instrumentation_genai_langchain-1.4b0.tar.gz", hash = "sha256:28660afc72b15ede080cbb6d26eb5cb96c9e9af629880b10ce5cdcbb2c394109", size = 141199, upload-time = "2026-12-16T23:17:56.388Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/dc/9c70da5b9d6a4ffc7f2d657b76313a935066404cdbf7bb485d672739df45/opentelemetry_instrumentation_genai_langchain-1.3b0-py3-none-any.whl", hash = "sha256:310b7d7c0d1ae13d422f14ca27a6a88b4c867d1129425b7d35262daafb27c005", size = 40116, upload-time = "2026-10-23T03:13:03.97Z" },
+    { url = "https://files.pythonhosted.org/packages/96/ff/b269b79b07959020ab9c585154d7c165cf6c48ebe74e2520bc2663de302f/opentelemetry_instrumentation_genai_langchain-1.4b0-py3-none-any.whl", hash = "sha256:aa3c131962c449024be47856bf5f3dee70906cc38cd29770da2f2299a10e1ec6", size = 41449, upload-time = "2026-12-16T23:17:54.497Z" },
 ]
 
 [[package]]
@@ -1751,17 +1751,20 @@ wheels = [
 
 [[package]]
 name = "opentelemetry-util-genai"
-version = "1.3b0"
+version = "1.4b0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
-    { name = "opentelemetry-instrumentation" },
     { name = "opentelemetry-semantic-conventions" },
-    { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cc/ca/e0c67efb27e98f05228884f9ec3b7a807c1633a601d119df9a74c3ae9d47/opentelemetry_util_genai-1.3b0.tar.gz", hash = "sha256:29e7e9cf9b9f4742c178e837237f72356b8903a004b0edcc23e779232da7719f", size = 132472, upload-time = "2026-10-23T03:13:14.73Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/aa/18/fadc8e5857f190d8bc91a3f3022bbfc90d83c0d35e9009e042aadce1f71d/opentelemetry_util_genai-1.4b0.tar.gz", hash = "sha256:26ae16b1c02e9a327306ea88f85486f00d007ba16dd62d9146719492d4c99266", size = 174457, upload-time = "2026-12-16T23:17:37.079Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/be/63/08996e24d3ac08598ff749b52d177fd71384343cc65eaa8320eb11bb6535/opentelemetry_util_genai-1.3b0-py3-none-any.whl", hash = "sha256:73ed59f1eeca33d6c41e6aff57b5d2c1133807bfc8832978ba3edeec7eab8cda", size = 74411, upload-time = "2026-10-23T03:13:13.145Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/ae/de967ad8f494d9bb0d16a0f6254b8acd3087aac2e73308c4383883560daa/opentelemetry_util_genai-1.4b0-py3-none-any.whl", hash = "sha256:0a7459beff76b2b23429b4091a282f2a46bb55a747bed1d462dc5719549409d2", size = 86361, upload-time = "2026-12-16T23:17:35.941Z" },
+]
+
+[package.optional-dependencies]
+wrapt = [
+    { name = "wrapt" },
 ]
 
 [[package]]

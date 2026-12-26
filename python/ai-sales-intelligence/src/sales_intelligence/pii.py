@@ -5,12 +5,14 @@ before they are recorded in traces, logs, or metrics.
 
 PII Categories:
 - Email addresses
+- IPv4 addresses
 - Phone numbers
 - LinkedIn URLs
 - Names (partial scrubbing)
 """
 
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 
@@ -28,6 +30,13 @@ EMAIL_PATTERN = PIIPattern(
     name="email",
     pattern=re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b"),
     replacement="[EMAIL]",
+)
+
+# IPv4 pattern
+IPV4_PATTERN = PIIPattern(
+    name="ipv4",
+    pattern=re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
+    replacement="[IP]",
 )
 
 # Phone pattern - matches various phone formats
@@ -61,6 +70,7 @@ CREDIT_CARD_PATTERN = PIIPattern(
 # Default patterns to apply
 DEFAULT_PATTERNS = [
     EMAIL_PATTERN,
+    IPV4_PATTERN,
     PHONE_PATTERN,
     LINKEDIN_PATTERN,
     SSN_PATTERN,
@@ -112,3 +122,24 @@ def scrub_completion(completion: str) -> str:
         Completion with PII scrubbed for safe logging/tracing
     """
     return scrub_pii(completion)
+
+
+def scrub_content(value: object, limit: int | None = None) -> object:
+    """Scrub PII from every string in structured content, keeping its shape.
+
+    Mappings become dicts and other sequences become tuples.
+
+    Args:
+        value: Captured content, such as a list of messages with typed parts
+        limit: Cap on the length of each string, or None to keep the length
+
+    Returns:
+        The content with every string scrubbed and capped
+    """
+    if isinstance(value, str):
+        return scrub_pii(value)[:limit]
+    if isinstance(value, Mapping):
+        return {key: scrub_content(item, limit) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
+        return tuple(scrub_content(item, limit) for item in value)
+    return value

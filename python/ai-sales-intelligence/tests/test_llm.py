@@ -13,6 +13,7 @@ from tests.sdk_transports import (
     openai_completion,
     openai_responses,
 )
+from tests.telemetry_capture import content_strings
 
 
 class TestCostCalculation:
@@ -278,10 +279,13 @@ class TestContentCapture:
             await LLMClient().generate(prompt="Email alex@example.com", system="Be brief.")
 
         span = _chat_span(span_exporter)
-        assert "Email [EMAIL]" in span.attributes["gen_ai.input.messages"]
-        assert "alex@example.com" not in span.attributes["gen_ai.input.messages"]
-        assert "Reach Dana on [EMAIL]" in span.attributes["gen_ai.output.messages"]
-        assert "Be brief." in span.attributes["gen_ai.system_instructions"]
+        (message,) = span.attributes["gen_ai.input.messages"]
+        assert message["parts"][0]["content"] == "Email [EMAIL]"
+        (reply,) = span.attributes["gen_ai.output.messages"]
+        assert "Reach Dana on [EMAIL]" in reply["parts"][0]["content"]
+        (instruction,) = span.attributes["gen_ai.system_instructions"]
+        assert instruction["content"] == "Be brief."
+        assert "alex@example.com" not in " ".join(content_strings(span.attributes))
 
 
 def _chat_span(span_exporter):

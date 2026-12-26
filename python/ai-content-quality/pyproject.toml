@@ -43,9 +43,9 @@ dependencies = [
     "opentelemetry-sdk==1.46.1",
     "opentelemetry-api==1.46.1",
     "opentelemetry-exporter-otlp-proto-http==1.46.1",
-    "opentelemetry-instrumentation-genai-openai==1.3b0",
-    "opentelemetry-instrumentation-genai-anthropic==1.3b0",
-    "opentelemetry-instrumentation-google-genai==1.3b0",
+    "opentelemetry-instrumentation-genai-openai==1.4b0",
+    "opentelemetry-instrumentation-genai-anthropic==1.4b0",
+    "opentelemetry-instrumentation-google-genai==1.4b0",
     "opentelemetry-instrumentation-logging==0.67b1",
 
 ]

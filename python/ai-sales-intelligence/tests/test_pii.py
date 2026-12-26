@@ -3,10 +3,12 @@
 from sales_intelligence.pii import (
     CREDIT_CARD_PATTERN,
     EMAIL_PATTERN,
+    IPV4_PATTERN,
     LINKEDIN_PATTERN,
     PHONE_PATTERN,
     SSN_PATTERN,
     scrub_completion,
+    scrub_content,
     scrub_pii,
     scrub_prompt,
 )
@@ -129,3 +131,54 @@ class TestPromptAndCompletionScrubbing:
         result = scrub_completion(completion)
         assert "[EMAIL]" in result
         assert "[PHONE]" in result
+
+
+class TestIPv4Scrubbing:
+    """Test IPv4 address scrubbing."""
+
+    def test_scrubs_ipv4(self) -> None:
+        assert scrub_pii("host 10.1.2.3 is down", [IPV4_PATTERN]) == "host [IP] is down"
+
+    def test_default_patterns_scrub_ipv4(self) -> None:
+        assert scrub_pii("host 192.168.1.20 is down") == "host [IP] is down"
+
+
+class TestStructuredContentScrubbing:
+    """Test scrubbing of structured message content."""
+
+    def test_reaches_nested_strings_and_keeps_the_shape(self) -> None:
+        messages = (
+            {
+                "role": "assistant",
+                "parts": (
+                    {"type": "text", "content": "mail ops@example.com"},
+                    {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "name": "ping",
+                        "arguments": {"host": "10.0.0.7", "retries": 2},
+                    },
+                ),
+            },
+        )
+
+        assert scrub_content(messages, limit=1000) == (
+            {
+                "role": "assistant",
+                "parts": (
+                    {"type": "text", "content": "mail [EMAIL]"},
+                    {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "name": "ping",
+                        "arguments": {"host": "[IP]", "retries": 2},
+                    },
+                ),
+            },
+        )
+
+    def test_caps_each_text_value(self) -> None:
+        assert scrub_content(["x" * 50, {"content": "y" * 50}], limit=10) == (
+            "x" * 10,
+            {"content": "y" * 10},
+        )

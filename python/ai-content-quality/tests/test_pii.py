@@ -1,4 +1,4 @@
-from content_quality.pii import scrub_pii
+from content_quality.pii import scrub_content, scrub_pii
 
 
 def test_scrubs_email() -> None:
@@ -66,3 +66,46 @@ def test_multiple_pii_types() -> None:
     assert "john@" not in result
     assert "555-123" not in result
     assert "123-45" not in result
+
+
+def test_scrubs_ipv4() -> None:
+    assert scrub_pii("host 10.1.2.3 is down") == "host [IP] is down"
+
+
+def test_scrub_content_reaches_nested_strings_and_keeps_the_shape() -> None:
+    messages = (
+        {
+            "role": "assistant",
+            "parts": (
+                {"type": "text", "content": "mail ops@example.com"},
+                {
+                    "type": "tool_call",
+                    "id": "call_1",
+                    "name": "ping",
+                    "arguments": {"host": "10.0.0.7", "retries": 2},
+                },
+            ),
+        },
+    )
+
+    assert scrub_content(messages, limit=1000) == (
+        {
+            "role": "assistant",
+            "parts": (
+                {"type": "text", "content": "mail [EMAIL]"},
+                {
+                    "type": "tool_call",
+                    "id": "call_1",
+                    "name": "ping",
+                    "arguments": {"host": "[IP]", "retries": 2},
+                },
+            ),
+        },
+    )
+
+
+def test_scrub_content_caps_each_text_value() -> None:
+    assert scrub_content(["x" * 50, {"content": "y" * 50}], limit=10) == (
+        "x" * 10,
+        {"content": "y" * 10},
+    )

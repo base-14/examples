@@ -54,7 +54,7 @@ def setup_telemetry(
     Auto-instrumentation provides:
     - DB spans: All SQLAlchemy queries automatically traced
     - Model call spans: `chat {model}` per OpenAI, Anthropic or Gemini SDK call, with
-      the gen_ai.client.token.usage and gen_ai.client.operation.duration metrics
+      the gen_ai.client.inference.* duration and token metrics
     - Log correlation: trace_id and span_id added to log records
 
     Custom instrumentation adds:
@@ -122,7 +122,7 @@ def setup_telemetry(
     if engine:
         SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine)
 
-    # GenAI: one `chat {model}` span per SDK call, plus the gen_ai.client.* metrics.
+    # GenAI: one `chat {model}` span per SDK call, plus the gen_ai.client.inference.* metrics.
     from opentelemetry.instrumentation.genai.anthropic import AnthropicInstrumentor
     from opentelemetry.instrumentation.genai.openai import OpenAIInstrumentor
     from opentelemetry.instrumentation.google_genai import GoogleGenAiSdkInstrumentor

@@ -8,8 +8,8 @@ import pytest
 from opentelemetry import metrics, trace
 from opentelemetry.instrumentation.genai.anthropic import AnthropicInstrumentor
 from opentelemetry.instrumentation.genai.openai import OpenAIInstrumentor
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider
+from opentelemetry.sdk.metrics.export import AggregationTemporality, InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -24,15 +24,22 @@ os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 
 # Registered here, before any test module imports sales_intelligence.llm, so the
 # tracer and the metric instruments that module creates at import time write into
-# these in-memory collectors.
+# these in-memory collectors. DELTA_METRIC_READER reports only what was recorded
+# since its last collection, so a test can see whether a data point was written at all.
 SPAN_EXPORTER = InMemorySpanExporter()
 METRIC_READER = InMemoryMetricReader()
+DELTA_METRIC_READER = InMemoryMetricReader(
+    preferred_temporality={
+        Counter: AggregationTemporality.DELTA,
+        Histogram: AggregationTemporality.DELTA,
+    }
+)
 
 _tracer_provider = TracerProvider()
 _tracer_provider.add_span_processor(LLMCallAttributesProcessor())
 _tracer_provider.add_span_processor(SimpleSpanProcessor(GenAISpanExporter(SPAN_EXPORTER)))
 trace.set_tracer_provider(_tracer_provider)
-metrics.set_meter_provider(MeterProvider(metric_readers=[METRIC_READER]))
+metrics.set_meter_provider(MeterProvider(metric_readers=[METRIC_READER, DELTA_METRIC_READER]))
 
 # The same GenAI instrumentations the app enables, so the tests see the spans and
 # metrics they create when the real SDKs run against the mock transports.
@@ -55,6 +62,13 @@ def capture_content(monkeypatch):
     yield
     monkeypatch.delenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT")
     reinstrument()
+
+
+@pytest.fixture
+def delta_metrics() -> InMemoryMetricReader:
+    """The delta reader, with everything recorded before the test already collected."""
+    DELTA_METRIC_READER.get_metrics_data()
+    return DELTA_METRIC_READER
 
 
 @pytest.fixture

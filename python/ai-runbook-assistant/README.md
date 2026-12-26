@@ -24,12 +24,12 @@ instrumentation, and what to add to it. The full guide is
    `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=no_content` are set in `.env.example`
    and `compose.yaml`.
 
-The LangChain instrumentation creates the `invoke_agent`, `chat`, `execute_tool` and
-`retrieval` spans and the `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`
-histograms from LangChain's callbacks. This example adds the conversation ID, the data source
-and the cost to those spans, PII scrubbing of captured content, an `embeddings` span, the
-`base14.gen_ai.cost`, `.retry.count`, `.fallback.count` and `.error.count` counters, and OTLP
-logs correlated with the active trace.
+The LangChain instrumentation (`opentelemetry-instrumentation-genai-langchain` 1.4b0)
+creates the `invoke_agent`, `chat`, `execute_tool` and `retrieval` spans and their `gen_ai.*`
+metrics from LangChain's callbacks. This example adds the conversation ID, the data source
+and the cost to those spans, PII scrubbing of captured content, an `embeddings` span and its
+metrics, the `base14.gen_ai.cost`, `.retry.count`, `.fallback.count` and `.error.count`
+counters, and OTLP logs correlated with the active trace.
 
 ## Stack
 
@@ -169,7 +169,7 @@ The example emits all three signals:
 | Signal | Source | What you get |
 | --- | --- | --- |
 | Traces | FastAPI's native telemetry and the LangChain, SQLAlchemy and HTTPX instrumentation, enriched by `telemetry/genai_spans.py` | The tree above, with tokens and cost on every `chat` span |
-| Metrics | The LangChain instrumentation and `telemetry/metrics.py` | `gen_ai.client.token.usage` and `gen_ai.client.operation.duration` for chat calls from the instrumentation; `gen_ai.client.operation.duration` for embeddings and the `base14.gen_ai.cost`, `.retry.count`, `.fallback.count` and `.error.count` counters from the example |
+| Metrics | The LangChain instrumentation and `telemetry/metrics.py` | The inference, agent, tool and retrieval metrics from the instrumentation; the embeddings metrics and the `base14.gen_ai.cost`, `.retry.count`, `.fallback.count` and `.error.count` counters from the example |
 | Logs | `LoggerProvider` + `LoggingHandler` in `telemetry/setup.py` | OTLP log records carrying `trace_id` and `span_id` |
 
 The persisted `diagnoses` row also stores the `trace_id`, so a saved diagnosis links back
@@ -244,11 +244,25 @@ marks the server span `ERROR` for any response of 400 or above.
 - Spans are named `{operation} {target}`: `invoke_agent runbook_assistant`, `chat {model}`,
   `execute_tool {name}`, `embeddings {model}`. The retrieval span is named `retrieval`, with
   no target, because the instrumentation does not know the data source.
-- Metrics: `gen_ai.client.token.usage` (histogram, split by `gen_ai.token.type`) and
-  `gen_ai.client.operation.duration` (histogram, seconds) keep their semconv names.
-  Everything the conventions do not define carries a `base14.` prefix:
-  `base14.gen_ai.cost` (counter, USD), `base14.gen_ai.retry.count`,
-  `base14.gen_ai.fallback.count` and `base14.gen_ai.error.count`.
+- Metrics follow semconv-genai v0.1.0 (2026-11-21), development stability. From the
+  instrumentation:
+  - `gen_ai.client.inference.duration` (histogram, seconds), per model call, failed calls
+    included with `error.type`.
+  - `gen_ai.client.inference.operation.input_tokens` and `.output_tokens` (histograms), per
+    model call; 0 when a call fails.
+  - `gen_ai.client.inference.usage.input_tokens` and `.output_tokens` (counters, split by
+    `gen_ai.token.modality`), which add only positive counts.
+  - `gen_ai.invoke_agent.duration`, `gen_ai.invoke_agent.inference_calls` and
+    `gen_ai.invoke_agent.tool_calls` (histograms), per agent run.
+  - `gen_ai.execute_tool.duration` and `gen_ai.retrieval.duration` (histograms, seconds).
+
+  From `telemetry/metrics.py`:
+  - `gen_ai.client.embeddings.duration` (histogram, seconds) and
+    `gen_ai.client.embeddings.operation.input_tokens` (histogram), which records 0 because
+    LangChain's embeddings interface returns no token counts.
+  - Everything the conventions do not define carries a `base14.` prefix:
+    `base14.gen_ai.cost` (counter, USD), `base14.gen_ai.retry.count`,
+    `base14.gen_ai.fallback.count` and `base14.gen_ai.error.count`.
 - Cost is computed in `src/runbook_assistant/cost.py` from `_shared/pricing.json` at the
   repository root, which Compose mounts read-only into the container, and attached as
   `base14.gen_ai.cost_usd` by the span exporter. Unknown models, Ollama included, cost 0.
@@ -265,15 +279,21 @@ Content capture is off by default.
 `span_only`, `event_only` or `span_and_event`. With `span_only`, `chat` spans carry
 `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions` and
 `gen_ai.tool.definitions`, `execute_tool` spans carry the call arguments and result, and
-`retrieval` spans carry the query and the retrieved document IDs. The span exporter in
-`telemetry/genai_spans.py` scrubs them with `src/runbook_assistant/pii.py` before export.
-`event_only` and `span_and_event` send content as log events, which this example does not
-scrub.
+`retrieval` spans carry the query and the retrieved document IDs. With `event_only` or
+`span_and_event`, the `gen_ai.client.inference.operation.details` log record of each model
+call carries the message content.
+
+The content is structured: lists of messages, each with typed parts (text, tool calls, tool call
+responses). The span exporter and `GenAIEventProcessor` in `telemetry/genai_spans.py` scrub every
+string inside it with `src/runbook_assistant/pii.py` before export (email addresses, IPv4
+addresses, phone numbers, bearer tokens and API keys), and cap each text value at 1000 characters
+for input messages, 2000 for output messages and 500 for system instructions. With capture off,
+`GenAIEventProcessor` drops the details log record, so neither spans nor logs carry content.
 
 The instrumentation reads the variable once, when it is instrumented.
 
-The scrubber replaces emails, IPv4 addresses, bearer tokens and API keys only. Check what your
-prompts and tool results contain before enabling capture in production.
+The scrubber replaces emails, IPv4 addresses, phone numbers, bearer tokens and API keys only. Check
+what your prompts and tool results contain before enabling capture in production.
 
 ## Configuration
 

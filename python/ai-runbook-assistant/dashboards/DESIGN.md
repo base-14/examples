@@ -9,6 +9,8 @@ tools (`search_runbooks`, `query_metrics`, `search_logs`, `get_service_status`),
 OpenTelemetry GenAI-semconv telemetry through the OpenTelemetry LangChain instrumentation. Two dashboards ship with it: an
 **Operational** view for live request health and a **Strategic** view for cost, volume, and efficiency trends.
 
+The token queries use the semconv-genai v0.1.0 metric names and are pending a check against Scout.
+
 The span tree for one request looks like this:
 
 ```plain
@@ -65,11 +67,11 @@ invoke_agent runbook_assistant
 
 | Panel | Type | Data Source | Purpose |
 |-------|------|-------------|---------|
-| Total / Input / Output Tokens | Stat | `gen_ai.client.token.usage` (split by `gen_ai.token.type`) | Token consumption at a glance |
+| Total / Input / Output Tokens | Stat | `gen_ai.client.inference.operation.input_tokens` and `.output_tokens` | Token consumption at a glance |
 | Output / Input % | Stat | Calculated from token usage | Prompt-vs-completion efficiency |
 | Tokens by Model | Donut | Group by `gen_ai.request.model` | Model usage distribution |
 | Tokens by Provider | Donut | Group by `gen_ai.provider.name` | Provider distribution |
-| Input vs Output Over Time | Time Series | Split by `gen_ai.token.type` | Usage pattern over time |
+| Input vs Output Over Time | Time Series | Split by input and output token histogram | Usage pattern over time |
 | Total Cost | Stat | `base14.gen_ai.cost` increase | Period spend (zero on local Ollama) |
 | Avg Cost / Request | Stat | cost / `invoke_agent` span count | Unit economics |
 | Daily Run Rate | Stat | cost rate * 86400 | Spend projection |
@@ -165,15 +167,15 @@ children to see where a slow or failed request spent its time.
 | Total Cost | Stat | `base14.gen_ai.cost` increase | Period spend |
 | Request Success Rate | Gauge | success on `invoke_agent` | Reliability |
 | Cost by Provider | Bar | Group `base14.gen_ai.cost` by `gen_ai.provider.name` | Spend attribution |
-| Requests & Token Trend | Time Series | request count + `gen_ai.client.token.usage` | Volume vs token load |
-| Avg Input / Output Tokens | Stat | `gen_ai.client.token.usage` mean per type | Prompt sizing |
+| Requests & Token Trend | Time Series | request count + the input and output token histograms | Volume vs token load |
+| Avg Input / Output Tokens | Stat | mean of `gen_ai.client.inference.operation.input_tokens` and `.output_tokens` | Prompt sizing |
 | Cost per 1K Tokens | Stat | cost / tokens * 1000 | Token-cost efficiency |
 | Avg Cost / Request | Stat | cost / `invoke_agent` count | Unit economics |
 | Input vs Output by Model | Bar | tokens by `gen_ai.request.model` and type | Per-model token shape |
 | Token Usage by Model | Table | avg input/output, cost per request by model | Model efficiency drill-down |
 | Model Head-to-Head | Table | `chat` spans by `gen_ai.request.model` | Requests, latency, error rate per model |
 | Latency by Model | Time Series | avg `chat` `Duration` by model | Model latency trend |
-| Token Usage by Model | Time Series | `gen_ai.client.token.usage` by model | Token trend per model |
+| Token Usage by Model | Time Series | the input and output token histograms by model | Token trend per model |
 | Where Time Goes | Bar (100%) | avg `Duration` by `gen_ai.operation.name` | Latency composition |
 | Time by Operation | Time Series | avg `Duration` per operation | Latency composition trend |
 | LLM Time vs Request Time | Time Series | `chat` avg vs `invoke_agent` avg | LLM share of latency |
@@ -207,12 +209,13 @@ children to see where a slow or failed request spent its time.
 
 ## Data Requirements Summary
 
-### Metrics (from the `gen_ai.client` meter)
+### Metrics
 
 | Metric Name | Type | Key Attributes |
 |-------------|------|----------------|
-| `gen_ai.client.token.usage` | Histogram | `gen_ai.request.model`, `gen_ai.provider.name`, `gen_ai.token.type` |
-| `gen_ai.client.operation.duration` | Histogram | `gen_ai.request.model`, `gen_ai.provider.name` |
+| `gen_ai.client.inference.operation.input_tokens` | Histogram | `gen_ai.request.model`, `gen_ai.provider.name` |
+| `gen_ai.client.inference.operation.output_tokens` | Histogram | `gen_ai.request.model`, `gen_ai.provider.name` |
+| `gen_ai.client.inference.duration` | Histogram | `gen_ai.request.model`, `gen_ai.provider.name` |
 | `base14.gen_ai.cost` | Sum | `gen_ai.request.model`, `gen_ai.provider.name` |
 | `base14.gen_ai.retry.count` | Sum | `gen_ai.provider.name`, `error.type`, `base14.retry.attempt` |
 | `base14.gen_ai.fallback.count` | Sum | `gen_ai.provider.name`, `base14.gen_ai.fallback.provider` |

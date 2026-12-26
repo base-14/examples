@@ -8,8 +8,8 @@ set -euo pipefail 2>/dev/null || set -eu
 # confirm the expected GenAI-semconv span tree, attributes, and metrics arrived:
 #   docker compose up -d --build && ./scripts/verify-scout.sh
 # The content capture mode comes from OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
-# in the shell or .env, as compose resolves it for the stack. With span_only the script
-# checks that captured content is scrubbed; otherwise it checks that none is captured.
+# in the shell or .env, as compose resolves it for the stack. With content capture on the
+# script checks that content and the details event arrive; otherwise that neither does.
 #
 # With SCOUT_* blank the export to Scout fails (harmless) but the debug exporter
 # still logs every span, so this script passes without Scout credentials.
@@ -191,8 +191,8 @@ if [ "${SKIP_LOG_CHECK:-0}" = "0" ]; then
     warn_log "Attr: gen_ai.conversation.id"        "gen_ai.conversation.id"        "$LOGS_FILE"
 
     echo "  $(dim "--- Span events ---")"
-    # The inference event only appears when content capture is switched on, so
-    # its absence is expected here. The two removed message events must be gone.
+    # The details event is a log record, checked under content capture below.
+    # The two removed message events must be gone.
     EVENTS_CLEAN=1
     for role in user assistant; do
       if grep -q "gen_ai.${role}.message" "$LOGS_FILE" 2>/dev/null; then
@@ -212,8 +212,28 @@ if [ "${SKIP_LOG_CHECK:-0}" = "0" ]; then
     warn_log "Attr: error.type (on the 422 span)" "error.type" "$LOGS_FILE"
 
     echo "  $(dim "--- Metrics ---")"
-    warn_log "Metric: gen_ai.client.token.usage"        "gen_ai.client.token.usage"        "$LOGS_FILE"
-    warn_log "Metric: gen_ai.client.operation.duration" "gen_ai.client.operation.duration" "$LOGS_FILE"
+    for metric in \
+      gen_ai.client.inference.duration \
+      gen_ai.client.inference.operation.input_tokens \
+      gen_ai.client.inference.operation.output_tokens \
+      gen_ai.client.inference.usage.input_tokens \
+      gen_ai.client.inference.usage.output_tokens \
+      gen_ai.invoke_agent.duration \
+      gen_ai.invoke_agent.inference_calls \
+      gen_ai.invoke_agent.tool_calls \
+      gen_ai.execute_tool.duration \
+      gen_ai.retrieval.duration \
+      gen_ai.client.embeddings.duration \
+      gen_ai.client.embeddings.operation.input_tokens; do
+      warn_log "Metric: ${metric}" "Name: ${metric}\$" "$LOGS_FILE"
+    done
+    for replaced in gen_ai.client.token.usage gen_ai.client.operation.duration; do
+      if grep -q "Name: ${replaced}\$" "$LOGS_FILE" 2>/dev/null; then
+        echo "  $(red "FAIL") Replaced metric still emitted: ${replaced}"; FAIL=$((FAIL + 1))
+      else
+        echo "  $(green "PASS") Replaced metric absent: ${replaced}"; PASS=$((PASS + 1))
+      fi
+    done
     warn_log "Metric: base14.gen_ai.cost"               "Name: base14.gen_ai.cost"         "$LOGS_FILE"
     warn_log "Metric: base14.gen_ai.retry.count"        "base14.gen_ai.retry.count"        "$LOGS_FILE"
     warn_log "Metric: base14.gen_ai.fallback.count"     "base14.gen_ai.fallback.count"     "$LOGS_FILE"
@@ -230,18 +250,25 @@ if [ "${SKIP_LOG_CHECK:-0}" = "0" ]; then
 
     echo "  $(dim "--- Content capture ---")"
     case "$CAPTURE" in
-      span_only|span_and_event)
+      span_only|span_and_event|event_only)
         if grep -q "gen_ai.input.messages" "$LOGS_FILE" 2>/dev/null; then
-          echo "  $(green "PASS") prompt content captured on spans (${CAPTURE})"; PASS=$((PASS + 1))
+          echo "  $(green "PASS") prompt content captured (${CAPTURE})"; PASS=$((PASS + 1))
         else
-          echo "  $(red "FAIL") ${CAPTURE} is set but no gen_ai.input.messages on any span"; FAIL=$((FAIL + 1))
+          echo "  $(red "FAIL") ${CAPTURE} is set but no gen_ai.input.messages anywhere"; FAIL=$((FAIL + 1))
         fi
+        check_log "Event: gen_ai.client.inference.operation.details" \
+          "gen_ai.client.inference.operation.details" "$LOGS_FILE"
         ;;
       *)
         if grep -q "OOMKilled, what do I do" "$LOGS_FILE" 2>/dev/null; then
           echo "  $(red "FAIL") prompt content leaked (capture is ${CAPTURE})"; FAIL=$((FAIL + 1))
         else
           echo "  $(green "PASS") no prompt content in spans (capture is ${CAPTURE})"; PASS=$((PASS + 1))
+        fi
+        if grep -q "gen_ai.client.inference.operation.details" "$LOGS_FILE" 2>/dev/null; then
+          echo "  $(red "FAIL") details event emitted with capture ${CAPTURE}"; FAIL=$((FAIL + 1))
+        else
+          echo "  $(green "PASS") no details event (capture is ${CAPTURE})"; PASS=$((PASS + 1))
         fi
         ;;
     esac
@@ -256,7 +283,7 @@ echo "$(dim "    With SCOUT_* set, open Base14 Scout and verify:")"
 echo "    [ ] Trace shows invoke_agent → chat / execute_tool / retrieval / embeddings span tree"
 echo "    [ ] gen_ai.usage.input_tokens, output_tokens and base14.gen_ai.cost_usd on chat spans"
 echo "    [ ] diagnoses INSERT span linked in the same trace (trace_id)"
-echo "    [ ] token.usage and operation.duration metrics non-empty"
+echo "    [ ] gen_ai.client.inference.* and gen_ai.client.embeddings.* metrics non-empty"
 echo "    [ ] base14.gen_ai.retry.count and .fallback.count visible (zero when the provider is healthy)"
 echo ""
 

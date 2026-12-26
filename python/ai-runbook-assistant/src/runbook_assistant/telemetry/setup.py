@@ -32,6 +32,7 @@ from runbook_assistant.config import get_settings
 from runbook_assistant.db import database_endpoint
 from runbook_assistant.telemetry.genai_spans import (
     DataSource,
+    GenAIEventProcessor,
     GenAISpanExporter,
     RunAttributesProcessor,
 )
@@ -87,10 +88,13 @@ def setup_telemetry(engine: Any = None) -> tuple[trace.Tracer, metrics.Meter]:
     metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[reader]))
 
     # OTLP logs carry the active trace_id/span_id for trace<>log correlation.
+    # GenAIEventProcessor handles the instrumentation's details event.
     log_provider = LoggerProvider(resource=resource)
     log_provider.add_log_record_processor(
-        BatchLogRecordProcessor(
-            OTLPLogExporter(endpoint=f"{s.otel_exporter_otlp_endpoint}/v1/logs")
+        GenAIEventProcessor(
+            BatchLogRecordProcessor(
+                OTLPLogExporter(endpoint=f"{s.otel_exporter_otlp_endpoint}/v1/logs")
+            )
         )
     )
     logs.set_logger_provider(log_provider)
@@ -103,8 +107,8 @@ def setup_telemetry(engine: Any = None) -> tuple[trace.Tracer, metrics.Meter]:
     if engine is not None:
         SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine)
 
-    # LangChain: invoke_agent, chat, execute_tool and retrieval spans, and the
-    # gen_ai.client.* metrics, from LangChain's callbacks.
+    # LangChain: invoke_agent, chat, execute_tool and retrieval spans, their
+    # gen_ai.* metrics and the details event, from LangChain's callbacks.
     LangChainInstrumentor().instrument()
 
     return (

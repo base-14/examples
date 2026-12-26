@@ -21,6 +21,7 @@ from sales_intelligence.agents.enrich import enrich_agent
 from sales_intelligence.agents.evaluate import evaluate_agent
 from sales_intelligence.agents.research import research_agent
 from sales_intelligence.agents.score import score_agent
+from sales_intelligence.genai_metrics import agent_run_metrics
 from sales_intelligence.state import AgentState
 
 
@@ -47,14 +48,17 @@ def create_pipeline(session: AsyncSession) -> Any:
         """Wrap agent function with OTel GenAI agent span convention.
 
         The nodes are plain functions that call the provider SDKs directly, so no
-        instrumentation gives them a span. Span naming follows the GenAI
-        conventions: "invoke_agent {agent_name}".
+        instrumentation gives them a span or the agent metrics. Span naming follows
+        the GenAI conventions: "invoke_agent {agent_name}".
         """
 
         async def wrapped(state: AgentState) -> AgentState:
             # Agent span per OTel GenAI semantic conventions
             # See: https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-agent-spans/
-            with tracer.start_as_current_span(f"invoke_agent {name}") as span:
+            with (
+                tracer.start_as_current_span(f"invoke_agent {name}") as span,
+                agent_run_metrics(name),
+            ):
                 # === REQUIRED attributes for agent spans ===
                 span.set_attribute("gen_ai.operation.name", "invoke_agent")
                 span.set_attribute("gen_ai.agent.name", name)

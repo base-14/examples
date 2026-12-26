@@ -2,9 +2,9 @@
 
 The OpenTelemetry GenAI instrumentations for the OpenAI, Anthropic and Google Gen AI
 SDKs create the `chat {model}` span, its GenAI attributes and the
-`gen_ai.client.token.usage` and `gen_ai.client.operation.duration` metrics for every
-call. This module adds what they cannot know: the agent and campaign behind a call,
-its cost, and the retry, fallback and error counters.
+`gen_ai.client.inference.*` duration and token metrics for every call. This module
+adds what they cannot know: the agent and campaign behind a call, its cost, and the
+retry, fallback and error counters.
 """
 
 import logging

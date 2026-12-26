@@ -21,6 +21,10 @@ set -euo pipefail
 BASE_URL="${API_URL:-http://localhost:8000}"
 COLLECTOR_HEALTH="${COLLECTOR_HEALTH_URL:-http://localhost:13133}"
 COMPOSE_PROJECT="ai-content-quality"
+# The app gets the capture mode the way compose resolves it: the shell first, then .env.
+ENV_FILE="$(dirname "$0")/../.env"
+ENV_CAPTURE="$(sed -n 's/^OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=//p' "$ENV_FILE" 2>/dev/null | tail -1)"
+CAPTURE="$(echo "${OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT:-${ENV_CAPTURE:-no_content}}" | tr '[:upper:]' '[:lower:]')"
 PASS=0
 FAIL=0
 WARN=0
@@ -259,10 +263,39 @@ if [ "${SKIP_LOG_CHECK:-0}" = "0" ]; then
       PASS=$((PASS + 1))
     fi
 
+    # --- Details event: a log record, only with content capture on ---
+    echo "  $(dim "--- Details Event (capture is ${CAPTURE}) ---")"
+    case "$CAPTURE" in
+      no_content)
+        if grep -q "gen_ai.client.inference.operation.details" "$LOGS_FILE" 2>/dev/null; then
+          echo "  $(red "FAIL") details event emitted with capture off"; FAIL=$((FAIL + 1))
+        else
+          echo "  $(green "PASS") no details event with capture off"; PASS=$((PASS + 1))
+        fi
+        ;;
+      *)
+        warn_log "Event: gen_ai.client.inference.operation.details" \
+          "gen_ai.client.inference.operation.details" "$LOGS_FILE"
+        ;;
+    esac
+
     # --- Metrics ---
     echo "  $(dim "--- Metrics ---")"
-    warn_log  "Metric: gen_ai.client.token.usage"       "gen_ai.client.token.usage"       "$LOGS_FILE"
-    warn_log  "Metric: gen_ai.client.operation.duration" "gen_ai.client.operation.duration" "$LOGS_FILE"
+    for metric in \
+      gen_ai.client.inference.duration \
+      gen_ai.client.inference.operation.input_tokens \
+      gen_ai.client.inference.operation.output_tokens \
+      gen_ai.client.inference.usage.input_tokens \
+      gen_ai.client.inference.usage.output_tokens; do
+      warn_log "Metric: ${metric}" "Name: ${metric}\$" "$LOGS_FILE"
+    done
+    for replaced in gen_ai.client.token.usage gen_ai.client.operation.duration; do
+      if grep -q "Name: ${replaced}\$" "$LOGS_FILE" 2>/dev/null; then
+        echo "  $(red "FAIL") Replaced metric still emitted: ${replaced}"; FAIL=$((FAIL + 1))
+      else
+        echo "  $(green "PASS") Replaced metric absent: ${replaced}"; PASS=$((PASS + 1))
+      fi
+    done
     warn_log  "Metric: base14.gen_ai.cost"               "Name: base14.gen_ai.cost"          "$LOGS_FILE"
     warn_log  "Metric: base14.gen_ai.evaluation.score"   "base14.gen_ai.evaluation.score"    "$LOGS_FILE"
     warn_log  "Metric: base14.gen_ai.error.count"        "base14.gen_ai.error.count"         "$LOGS_FILE"
@@ -296,7 +329,7 @@ echo "    [ ] 422 error traces have error.type=RequestValidationError and ERROR 
 echo "    [ ] 404 error traces have error status on HTTP span"
 echo ""
 echo "  $(cyan "Metrics:")"
-echo "    [ ] gen_ai.client.token.usage split by gen_ai.token.type"
+echo "    [ ] gen_ai.client.inference.usage.input_tokens and .output_tokens by gen_ai.token.modality"
 echo "    [ ] base14.gen_ai.cost by base14.endpoint, 0 for local Ollama models"
 echo "    [ ] base14.gen_ai.evaluation.score by gen_ai.evaluation.name"
 echo ""

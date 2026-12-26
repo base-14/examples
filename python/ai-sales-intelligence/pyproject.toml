@@ -51,9 +51,9 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy==0.67b1",
     "opentelemetry-instrumentation-httpx==0.67b1",
     "opentelemetry-instrumentation-logging==0.67b1",
-    "opentelemetry-instrumentation-genai-openai==1.3b0",
-    "opentelemetry-instrumentation-genai-anthropic==1.3b0",
-    "opentelemetry-instrumentation-google-genai==1.3b0",
+    "opentelemetry-instrumentation-genai-openai==1.4b0",
+    "opentelemetry-instrumentation-genai-anthropic==1.4b0",
+    "opentelemetry-instrumentation-google-genai==1.4b0",
 ]
 
 [project.optional-dependencies]
@@ -149,7 +149,6 @@ module = [
     "anthropic.*",
     "google.genai.*",
     "opentelemetry.*",
-    "asyncpg.*",
 ]
 ignore_missing_imports = true
 

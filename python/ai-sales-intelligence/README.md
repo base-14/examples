@@ -33,13 +33,14 @@ covers the same example from the model-call side: context, cost, scrubbing and r
    `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` and `OTEL_ENABLED=true` are set
    in `compose.yaml`.
 
-The GenAI instrumentations create a `chat {model}` CLIENT span and the
-`gen_ai.client.token.usage` and `gen_ai.client.operation.duration` metrics for every SDK call.
-This example adds:
+The GenAI instrumentations (1.4b0) create a `chat {model}` CLIENT span and the
+`gen_ai.client.inference.*` metrics for every SDK call. This example adds:
 
 - The agent, the campaign, the real provider for Ollama, the cost, and PII scrubbing of
   captured content on those spans, in `src/sales_intelligence/genai_spans.py`.
 - Cost, retry, fallback and error counters, in `src/sales_intelligence/llm.py`.
+- The agent and retrieval metrics for its own `invoke_agent` and `retrieval` spans, in
+  `src/sales_intelligence/genai_metrics.py`.
 - `pipeline.run`, an `invoke_agent` span per node and a span per prospect or draft, in
   `graph.py` and `agents/`.
 - A `retrieval prospects_fts` span around the Postgres full-text search, in
@@ -112,7 +113,7 @@ POST /campaigns/{id}/run                 (FastAPI)
 | Logging | `LoggingInstrumentor` | Trace and span IDs on log lines |
 | LLM Calls | GenAI instrumentations | `chat {model}` spans, token and duration metrics |
 | LLM Call Context | `genai_spans.py`, `llm.py` | Agent, campaign, provider and cost on chat spans; cost, retry, fallback and error counters |
-| Agent Pipeline | `graph.py`, `agents/` | `pipeline.run`, `invoke_agent {name}` and per-item spans with business context |
+| Agent Pipeline | `graph.py`, `agents/`, `genai_metrics.py` | `pipeline.run`, `invoke_agent {name}` and per-item spans with business context; the agent and retrieval metrics |
 | Evaluations | `agents/evaluate.py` | `gen_ai.evaluation.result` events and the `base14.gen_ai.evaluation.score` histogram |
 
 ### What the example adds to the instrumentations
@@ -283,6 +284,7 @@ error.
 │   ├── state.py            # Pydantic agent state
 │   ├── graph.py            # LangGraph pipeline, pipeline.run and agent spans
 │   ├── genai_spans.py      # Agent, campaign, provider, cost and scrubbing on chat spans
+│   ├── genai_metrics.py    # Agent and retrieval metrics for the hand-written spans
 │   ├── llm.py              # SDK clients, retries, fallback, counters
 │   ├── pricing.py          # Prices from _shared/pricing.json
 │   ├── pii.py              # Scrubbing patterns for captured content
@@ -355,8 +357,8 @@ reload_config()  # Clears cache, next call loads fresh config
 
 ## OpenTelemetry GenAI Conventions
 
-The GenAI instrumentations emit the latest experimental
-[OpenTelemetry GenAI Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/).
+The GenAI instrumentations emit semconv-genai v0.1.0 (2026-11-21), development stability,
+from [open-telemetry/semantic-conventions-genai](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0).
 They do not read `OTEL_SEMCONV_STABILITY_OPT_IN`.
 
 ### Span Attributes
@@ -372,8 +374,15 @@ The instrumentations set `gen_ai.operation.name`, `gen_ai.provider.name`,
 
 | Metric | Type | Description |
 | --- | --- | --- |
-| `gen_ai.client.token.usage` | Histogram | Tokens per call (input/output) |
-| `gen_ai.client.operation.duration` | Histogram | LLM call duration |
+| `gen_ai.client.inference.duration` | Histogram | LLM call duration in seconds, failed calls included with `error.type` |
+| `gen_ai.client.inference.operation.input_tokens` | Histogram | Input tokens per call; 0 when a call fails |
+| `gen_ai.client.inference.operation.output_tokens` | Histogram | Output tokens per call; 0 when a call fails |
+| `gen_ai.client.inference.usage.input_tokens` | Counter | Input tokens used, by `gen_ai.token.modality`; positive counts only |
+| `gen_ai.client.inference.usage.output_tokens` | Counter | Output tokens used, by `gen_ai.token.modality`; positive counts only |
+| `gen_ai.invoke_agent.duration` | Histogram | Duration of each pipeline agent run, by `gen_ai.agent.name` |
+| `gen_ai.invoke_agent.inference_calls` | Histogram | Model calls per agent run, retried attempts included |
+| `gen_ai.invoke_agent.tool_calls` | Histogram | Tool calls per agent run; 0, since the agents call no tools |
+| `gen_ai.retrieval.duration` | Histogram | Duration of the research agent's prospect search |
 | `base14.gen_ai.cost` | Counter | Cost in USD, with agent and campaign |
 | `base14.gen_ai.retry.count` | Counter | Retry attempts, excluding the initial attempt |
 | `base14.gen_ai.fallback.count` | Counter | Provider switches |
@@ -383,10 +392,15 @@ The instrumentations set `gen_ai.operation.name`, `gen_ai.provider.name`,
 ### Captured Content and Events
 
 With `span_only`, `gen_ai.input.messages`, `gen_ai.system_instructions` and
-`gen_ai.output.messages` are set on the chat span. `GenAISpanExporter` scrubs emails, phone
-numbers, SSNs, LinkedIn URLs and card numbers from them before export. `event_only` and
-`span_and_event` send content as a `gen_ai.client.inference.operation.details` log event,
-which this example does not scrub. The instrumentations read the setting once, at startup.
+`gen_ai.output.messages` are set on the chat span. The content is structured: lists of
+messages, each with typed parts (text, tool calls, tool call responses). `GenAISpanExporter`
+scrubs emails, IPv4 addresses, phone numbers, SSNs, LinkedIn URLs and card numbers from every
+string inside it before export, and caps each text value at 1000 characters for input
+messages, 2000 for output messages and 500 for system instructions. `event_only` and
+`span_and_event` put content on the `gen_ai.client.inference.operation.details` log record,
+which the instrumentations emit only when a logger provider is set; this example sets none,
+so neither the event nor its content leaves the process. The instrumentations read the
+setting once, at startup.
 
 The evaluate agent records each score as a `gen_ai.evaluation.result` event on the
 `evaluate.draft` span:

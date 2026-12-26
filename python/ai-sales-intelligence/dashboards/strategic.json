@@ -111,7 +111,7 @@
       "gridPos": {"h": 4, "w": 6, "x": 0, "y": 12},
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 1000}, {"color": "red", "value": 2000}]}}, "overrides": []},
       "options": {"colorMode": "value", "graphMode": "none", "textMode": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"rawSql": "SELECT sum(Sum) / nullIf(sum(Count), 0) as avg_input FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.token.type'] = 'input'", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT sum(Sum) / nullIf(sum(Count), 0) as avg_input FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.inference.operation.input_tokens'", "refId": "A", "format": "table"}]
     },
     {
       "id": 11,
@@ -120,7 +120,7 @@
       "gridPos": {"h": 4, "w": 6, "x": 6, "y": 12},
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}]}}, "overrides": []},
       "options": {"colorMode": "value", "graphMode": "none", "textMode": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"rawSql": "SELECT sum(Sum) / nullIf(sum(Count), 0) as avg_output FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.token.type'] = 'output'", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT sum(Sum) / nullIf(sum(Count), 0) as avg_output FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.inference.operation.output_tokens'", "refId": "A", "format": "table"}]
     },
     {
       "id": 12,
@@ -130,7 +130,7 @@
       "gridPos": {"h": 4, "w": 6, "x": 12, "y": 12},
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 3, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "yellow", "value": 0.05}, {"color": "green", "value": 0.1}]}}, "overrides": []},
       "options": {"colorMode": "value", "graphMode": "none", "textMode": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}},
-      "targets": [{"rawSql": "SELECT q.avg_score / nullIf(t.avg_input, 0) as quality_per_token FROM (SELECT avg(toFloat64OrZero(SpanAttributes['quality_score'])) as avg_score FROM infraspec.otel_traces WHERE $timeFilter AND ServiceName LIKE 'ai%' AND SpanName = 'evaluate.draft' AND SpanAttributes['quality_score'] != '') q, (SELECT sum(Sum) / nullIf(sum(Count), 0) as avg_input FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.token.type'] = 'input') t", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT q.avg_score / nullIf(t.avg_input, 0) as quality_per_token FROM (SELECT avg(toFloat64OrZero(SpanAttributes['quality_score'])) as avg_score FROM infraspec.otel_traces WHERE $timeFilter AND ServiceName LIKE 'ai%' AND SpanName = 'evaluate.draft' AND SpanAttributes['quality_score'] != '') q, (SELECT sum(Sum) / nullIf(sum(Count), 0) as avg_input FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.inference.operation.input_tokens') t", "refId": "A", "format": "table"}]
     },
     {
       "id": 13,
@@ -151,7 +151,7 @@
         {"matcher": {"id": "byName", "options": "output_tokens"}, "properties": [{"id": "color", "value": {"fixedColor": "light-green", "mode": "fixed"}}]}
       ]},
       "options": {"orientation": "horizontal", "showValue": "always", "barWidth": 0.7, "groupWidth": 0.7},
-      "targets": [{"rawSql": "SELECT a.agent, a.input_tokens, b.output_tokens FROM (SELECT Attributes['gen_ai.agent.name'] as agent, sum(Sum) as input_tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.token.type'] = 'input' AND Attributes['gen_ai.agent.name'] != '' GROUP BY agent) a LEFT JOIN (SELECT Attributes['gen_ai.agent.name'] as agent, sum(Sum) as output_tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.token.type'] = 'output' AND Attributes['gen_ai.agent.name'] != '' GROUP BY agent) b ON a.agent = b.agent ORDER BY a.input_tokens DESC", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT a.agent, a.input_tokens, b.output_tokens FROM (SELECT Attributes['gen_ai.agent.name'] as agent, sum(Sum) as input_tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.inference.operation.input_tokens' AND Attributes['gen_ai.agent.name'] != '' GROUP BY agent) a LEFT JOIN (SELECT Attributes['gen_ai.agent.name'] as agent, sum(Sum) as output_tokens FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.inference.operation.output_tokens' AND Attributes['gen_ai.agent.name'] != '' GROUP BY agent) b ON a.agent = b.agent ORDER BY a.input_tokens DESC", "refId": "A", "format": "table"}]
     },
     {
       "id": 15,
@@ -164,7 +164,7 @@
         {"matcher": {"id": "byName", "options": "cost_per_req"}, "properties": [{"id": "unit", "value": "currencyUSD"}, {"id": "displayName", "value": "Cost/Request"}, {"id": "decimals", "value": 4}]}
       ]},
       "options": {"showHeader": true, "sortBy": [{"displayName": "Avg Input Tokens", "desc": true}]},
-      "targets": [{"rawSql": "SELECT t.agent, t.avg_input, t.avg_output, c.cost_per_req FROM (SELECT Attributes['gen_ai.agent.name'] as agent, sum(Sum) / nullIf(sum(Count), 0) as avg_input, sumIf(Sum, Attributes['gen_ai.token.type'] = 'output') / nullIf(sumIf(Count, Attributes['gen_ai.token.type'] = 'output'), 0) as avg_output FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.agent.name'] != '' GROUP BY agent) t LEFT JOIN (SELECT Attributes['gen_ai.agent.name'] as agent, (argMax(Value, TimeUnix) - argMin(Value, TimeUnix)) / nullIf(sum(Count), 0) as cost_per_req FROM infraspec.otel_metrics_sum WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'base14.gen_ai.cost' AND Attributes['gen_ai.agent.name'] != '' GROUP BY agent) c ON t.agent = c.agent ORDER BY t.avg_input DESC", "refId": "A", "format": "table"}]
+      "targets": [{"rawSql": "SELECT t.agent, t.avg_input, t.avg_output, c.cost_per_req FROM (SELECT Attributes['gen_ai.agent.name'] as agent, sumIf(Sum, MetricName = 'gen_ai.client.inference.operation.input_tokens') / nullIf(sumIf(Count, MetricName = 'gen_ai.client.inference.operation.input_tokens'), 0) as avg_input, sumIf(Sum, MetricName = 'gen_ai.client.inference.operation.output_tokens') / nullIf(sumIf(Count, MetricName = 'gen_ai.client.inference.operation.output_tokens'), 0) as avg_output FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName IN ('gen_ai.client.inference.operation.input_tokens', 'gen_ai.client.inference.operation.output_tokens') AND Attributes['gen_ai.agent.name'] != '' GROUP BY agent) t LEFT JOIN (SELECT Attributes['gen_ai.agent.name'] as agent, (argMax(Value, TimeUnix) - argMin(Value, TimeUnix)) / nullIf(sum(Count), 0) as cost_per_req FROM infraspec.otel_metrics_sum WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'base14.gen_ai.cost' AND Attributes['gen_ai.agent.name'] != '' GROUP BY agent) c ON t.agent = c.agent ORDER BY t.avg_input DESC", "refId": "A", "format": "table"}]
     },
     {
       "collapsed": false,
@@ -205,7 +205,7 @@
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 33},
       "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 20, "lineWidth": 2, "stacking": {"mode": "normal"}}, "unit": "short"}, "overrides": []},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"rawSql": "$columns(Attributes['gen_ai.request.model'] as model, sum(Sum) as tokens) FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName = 'gen_ai.client.token.usage' AND Attributes['gen_ai.request.model'] != '' GROUP BY t, model ORDER BY t", "refId": "A", "format": "time_series"}]
+      "targets": [{"rawSql": "$columns(Attributes['gen_ai.request.model'] as model, sum(Sum) as tokens) FROM infraspec.otel_metrics_histogram WHERE $timeFilter AND ServiceName LIKE 'ai%' AND MetricName IN ('gen_ai.client.inference.operation.input_tokens', 'gen_ai.client.inference.operation.output_tokens') AND Attributes['gen_ai.request.model'] != '' GROUP BY t, model ORDER BY t", "refId": "A", "format": "time_series"}]
     },
     {
       "collapsed": false,

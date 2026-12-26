@@ -31,13 +31,13 @@ The full guide is
    and `OTLP_ENDPOINT` variables rather than the standard `OTEL_SERVICE_NAME` and
    `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
-The GenAI instrumentations create a span and the `gen_ai.client.token.usage` and
-`gen_ai.client.operation.duration` metrics for every SDK call: `chat {model}` for the OpenAI
-and Anthropic SDKs, Ollama included, and `generate_content {model}` for the Google Gen AI
-SDK. This example adds:
+The GenAI instrumentations (1.4b0) create a span and the `gen_ai.client.inference.*` metrics
+for every SDK call: `chat {model}` for the OpenAI and Anthropic SDKs, Ollama included, and
+`generate_content {model}` for the Google Gen AI SDK. This example adds:
 
 - The endpoint, the content type and length, the provider and the cost on those spans, and
-  PII scrubbing of their captured content, in `src/content_quality/genai_spans.py`.
+  PII scrubbing of their captured content and of the details log record, in
+  `src/content_quality/genai_spans.py`.
 - Cost, retry, fallback and error counters, in `src/content_quality/services/llm.py`.
 - `gen_ai.evaluation.result` events and a score histogram, in
   `src/content_quality/services/analyzer.py`.
@@ -198,9 +198,9 @@ none.
 | --- | --- | --- | --- |
 | HTTP server | FastAPI's native telemetry | Framework | `GET /route` server spans, `http.server.request.duration` and `http.server.active_requests` (excludes `/health`) |
 | Logging | `LoggingInstrumentor` | Auto | Trace-correlated log records with `trace_id` and `span_id` |
-| Model calls | GenAI SDK instrumentations | Auto | `chat {model}` or `generate_content {model}` CLIENT spans, `gen_ai.client.token.usage` and `gen_ai.client.operation.duration` |
+| Model calls | GenAI SDK instrumentations | Auto | `chat {model}` or `generate_content {model}` CLIENT spans and the `gen_ai.client.inference.*` metrics |
 | Call context | `LLMCallAttributesProcessor` | Custom | Endpoint, content type and length on model call spans, and `gen_ai.provider.name` from `LLM_PROVIDER` (so `ollama` rather than `openai` for Ollama) |
-| Cost and scrubbing | `GenAISpanExporter` | Custom | `base14.gen_ai.cost_usd` on model call spans; emails, phone numbers, SSNs, card numbers and LinkedIn profile URLs scrubbed from captured span content |
+| Cost and scrubbing | `GenAISpanExporter` and `GenAIEventProcessor` | Custom | `base14.gen_ai.cost_usd` on model call spans; emails, IPv4 addresses, phone numbers, SSNs, card numbers and LinkedIn profile URLs scrubbed from captured content on spans and details log records |
 | GenAI counters | Custom OTel counters | Custom | `base14.gen_ai.cost`, `base14.gen_ai.error.count`, `base14.gen_ai.retry.count`, `base14.gen_ai.fallback.count` |
 | Evaluations | Custom OTel events + metrics | Custom | `gen_ai.evaluation.result` events, `base14.gen_ai.evaluation.score` histogram |
 
@@ -222,9 +222,21 @@ From this example:
 The OpenAI instrumentation names the provider `openai` for Ollama's endpoint; the span
 processor corrects it on spans, and the `gen_ai.client.*` metric points keep `openai`.
 
+### Metrics
+
+The instrumentations record these per model call, following semconv-genai v0.1.0
+(2026-11-21), development stability:
+
+- `gen_ai.client.inference.duration` (histogram, seconds), failed calls included with
+  `error.type`.
+- `gen_ai.client.inference.operation.input_tokens` and `.output_tokens` (histograms); 0 when a
+  call fails.
+- `gen_ai.client.inference.usage.input_tokens` and `.output_tokens` (counters, split by
+  `gen_ai.token.modality`), which add only positive counts.
+
 ### Token & Cost Tracking
 
-The instrumentations record token counts on spans and in `gen_ai.client.token.usage`. Cost is
+The instrumentations record token counts on spans and in the token metrics above. Cost is
 calculated from `_shared/pricing.json` at the repository root, keyed by model: the span
 exporter sets `base14.gen_ai.cost_usd` on each model call span, and the client records the
 `base14.gen_ai.cost` counter with the endpoint and content type. An unrecognized model, every
@@ -234,10 +246,15 @@ Ollama model included, costs `0.0`.
 
 `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` takes `no_content` (the default),
 `span_only`, `event_only` or `span_and_event`. With `span_only`, the input messages, system
-instructions and output messages are set on the model call span, and `GenAISpanExporter`
-scrubs them before export. `event_only` and `span_and_event` send content as
-`gen_ai.client.inference.operation.details` log records, which the exporter does not see and
-does not scrub; use `span_only` when content may hold PII.
+instructions and output messages are set on the model call span. With `event_only` or
+`span_and_event`, the `gen_ai.client.inference.operation.details` log record of each call
+carries them.
+
+The content is structured: lists of messages, each with typed parts (text, tool calls, tool
+call responses). `GenAISpanExporter` and `GenAIEventProcessor` scrub every string inside it
+before export, and cap each text value at 1000 characters for input messages, 2000 for output
+messages and 500 for system instructions. With capture off, `GenAIEventProcessor` drops the
+details log record, so neither spans nor logs carry content.
 
 ### Error Handling
 
