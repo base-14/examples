@@ -1,0 +1,100 @@
+{
+  "description": "Successful Anthropic completion that reports zero output tokens - the histogram records 0, the output usage counter records nothing",
+  "input": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-20250514",
+    "prompt": "Hello",
+    "system": "You are helpful.",
+    "temperature": 0.7,
+    "max_tokens": 1024
+  },
+  "mock_response": {
+    "content": "",
+    "input_tokens": 12,
+    "output_tokens": 0,
+    "model": "claude-sonnet-4-20250514",
+    "response_id": "msg_zero123",
+    "finish_reason": "end_turn"
+  },
+  "expected_span": {
+    "name": "chat claude-sonnet-4-20250514",
+    "status": "OK",
+    "attributes": {
+      "gen_ai.operation.name": "chat",
+      "gen_ai.provider.name": "anthropic",
+      "gen_ai.request.model": "claude-sonnet-4-20250514",
+      "gen_ai.response.model": "claude-sonnet-4-20250514",
+      "gen_ai.response.id": "msg_zero123",
+      "gen_ai.response.finish_reasons": ["end_turn"],
+      "gen_ai.usage.input_tokens": 12,
+      "gen_ai.usage.output_tokens": 0,
+      "server.address": "api.anthropic.com",
+      "server.port": 443,
+      "base14.gen_ai.cost_usd": 0.000036
+    },
+    "note": "gen_ai.usage.output_tokens is a legitimate 0, set on the span rather than dropped"
+  },
+  "expected_metrics": [
+    {
+      "name": "gen_ai.client.inference.operation.input_tokens",
+      "records": [
+        {
+          "value": 12,
+          "attrs": {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "anthropic",
+            "gen_ai.request.model": "claude-sonnet-4-20250514"
+          }
+        }
+      ]
+    },
+    {
+      "name": "gen_ai.client.inference.operation.output_tokens",
+      "records": [
+        {
+          "value": 0,
+          "attrs": {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "anthropic",
+            "gen_ai.request.model": "claude-sonnet-4-20250514"
+          }
+        }
+      ]
+    },
+    {
+      "name": "gen_ai.client.inference.duration",
+      "note": "A positive duration value is recorded"
+    },
+    {
+      "name": "base14.gen_ai.cost",
+      "note": "approx 0.000036 USD - 12 input * $3.0/M + 0 output"
+    }
+  ],
+  "expected_usage_counters": [
+    {
+      "name": "gen_ai.client.inference.usage.input_tokens",
+      "records": [
+        {
+          "value": 12,
+          "attrs": {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "anthropic",
+            "gen_ai.request.model": "claude-sonnet-4-20250514",
+            "gen_ai.token.modality": "unknown"
+          }
+        }
+      ],
+      "note": "Provider total, modality unknown"
+    },
+    {
+      "name": "gen_ai.client.inference.usage.output_tokens",
+      "records": [],
+      "note": "No data point: usage counters take only strictly positive counts"
+    }
+  ],
+  "not_expected": [
+    {"metric": "base14.gen_ai.retry.count", "note": "No retries on success"},
+    {"metric": "base14.gen_ai.fallback.count", "note": "No fallback on success"},
+    {"metric": "base14.gen_ai.error.count", "note": "No errors on success"}
+  ]
+}

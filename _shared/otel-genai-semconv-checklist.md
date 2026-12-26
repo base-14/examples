@@ -2,8 +2,8 @@
 
 Use this checklist when adding or reviewing any AI example in this repo.
 Reference: `_shared/llm-gateway-contract.yaml` for the full spec. Source:
-open-telemetry/semantic-conventions-genai (repo, checked 2026-09-15). The repo
-has no tagged release, so it is cited by repo and date, not by version.
+open-telemetry/semantic-conventions-genai, semconv-genai v0.1.0 (2026-11-21),
+development stability.
 
 Naming rule: application-specific attributes and metrics must not sit under an
 existing semconv namespace (`gen_ai.*`, `mcp.*`, and so on). Custom names use a
@@ -33,27 +33,58 @@ existing semconv namespace (`gen_ai.*`, `mcp.*`, and so on). Custom names use a
 
 - [ ] `gen_ai.client.inference.operation.details` event is emitted (not the removed
   `gen_ai.user.message` / `gen_ai.assistant.message` events).
-- [ ] Event is gated on `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`.
-- [ ] Prompt/completion content is PII-scrubbed before recording.
-- [ ] Prompt (`gen_ai.input.messages`) is truncated at 1000 chars.
-- [ ] System instructions (`gen_ai.system_instructions`) are truncated at 500 chars.
-- [ ] Completion (`gen_ai.output.messages`) is truncated at 2000 chars.
-- [ ] `gen_ai.system_instructions` is omitted if system prompt is empty/absent.
+- [ ] Event is gated on `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`. With capture off,
+  no message attributes and no details event appear.
+- [ ] Event carries `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, and
+  `error.type` on a failed call.
+- [ ] `gen_ai.input.messages`, `gen_ai.output.messages` and `gen_ai.system_instructions` follow the
+  semconv JSON schemas: messages with `role` and `parts`, system instructions as a list of parts.
+- [ ] Content is recorded structured, or as a JSON string where the language's SDK cannot record
+  structured values on span events (see `content_capture.encoding` in the contract).
+- [ ] The PII scrubber reaches every string in the structure, tool call arguments and responses included.
+- [ ] The scrubber covers at least emails, phone numbers and IPv4 addresses (`pii_scrub_minimum` in the
+  contract), with any placeholder. It applies to content a framework or library records too.
+- [ ] Each text value is capped: input 1000, output 2000, system instructions 500 characters. A JSON
+  string is built after capping and is never cut afterwards.
+- [ ] `gen_ai.system_instructions` is omitted if the system prompt is empty or absent.
+- [ ] `gen_ai.output.messages` is omitted on a failed call that produced no output.
 
-## Metrics (all 7 required)
+## Metrics
 
-- [ ] `gen_ai.client.inference.operation.input_tokens` and `.output_tokens` histograms, one record each per inference call, failed calls included.
-- [ ] `gen_ai.client.inference.duration` histogram, wall-clock seconds, with `error.type` on failed calls.
+- [ ] `gen_ai.client.inference.duration` histogram, seconds, one record per inference call, with
+  `error.type` on failed calls.
+- [ ] `gen_ai.client.inference.operation.input_tokens` and `.output_tokens` histograms, one record each
+  per inference call, with `error.type` on failed calls, and `0` when no response was received or it
+  had no usage.
+- [ ] `gen_ai.client.inference.usage.input_tokens` and `.output_tokens` counters with
+  `gen_ai.token.modality` (`unknown` for a provider total with no modality breakdown).
+- [ ] Usage counters record only strictly positive counts: a call with no reported positive count
+  (including a failed call with no response) adds nothing. A failed call that did report usage still adds it.
+- [ ] `.usage.cache_read.input_tokens`, `.usage.cache_write.input_tokens` and
+  `.usage.reasoning.output_tokens` counters when the provider reports a positive count.
+- [ ] Embeddings calls record `gen_ai.client.embeddings.duration` and
+  `gen_ai.client.embeddings.operation.input_tokens`, not `gen_ai.client.operation.duration`.
+- [ ] Retrieval records `gen_ai.retrieval.duration` with `gen_ai.operation.name = "retrieval"`.
+- [ ] Streaming calls record `gen_ai.client.inference.time_to_first_chunk` and
+  `.time_per_output_chunk`.
+- [ ] `gen_ai.client.operation.duration` only for operations with no dedicated duration metric.
+- [ ] No `gen_ai.client.token.usage` written by the example, and no dual emission of old and new
+  names. A name a library emits on its own is listed for the example, and its README labels the source.
 - [ ] `base14.gen_ai.cost` counter, USD from `_shared/pricing.json`.
 - [ ] `base14.gen_ai.retry.count` counter, incremented before each retry.
 - [ ] `base14.gen_ai.fallback.count` counter, incremented when fallback triggers.
 - [ ] `base14.gen_ai.error.count` counter, incremented on each unhandled exception.
 
-## Agent Metrics (when the example has an agent loop)
+## Agent Metrics (when the example has an agent loop or tools)
 
-- [ ] `gen_ai.invoke_agent.duration` histogram, end-to-end duration of one agent invocation.
-- [ ] `gen_ai.invoke_agent.inference_calls` histogram, model calls issued by that invocation.
-- [ ] `gen_ai.invoke_agent.tool_calls` histogram, tool calls issued by that invocation.
+- [ ] `gen_ai.invoke_agent.duration` histogram, end-to-end duration of one in-process agent invocation,
+  with `gen_ai.operation.name` and `gen_ai.agent.name`.
+- [ ] `gen_ai.invoke_agent.inference_calls` histogram, model calls issued by that invocation, `0`
+  when it issued none.
+- [ ] `gen_ai.invoke_agent.tool_calls` histogram, client-side tool calls issued by that invocation.
+- [ ] `gen_ai.execute_tool.duration` histogram, one record per tool execution, with `gen_ai.tool.name`.
+- [ ] Workflows record as agents: the workflow name in `gen_ai.agent.name`, durations in
+  `gen_ai.invoke_agent.duration`.
 
 ## MCP (when the example uses Model Context Protocol)
 
@@ -119,14 +150,19 @@ request.
 - [ ] Cost calculation tested for at least one known model
 - [ ] Fallback logic tested with mocked primary failure
 - [ ] Retry tested with mocked transient failure
-- [ ] Span events tested with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`
+- [ ] Span events tested with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`, and their
+  absence tested with capture off
+- [ ] The shared vectors in `_shared/test-vectors` pass, including the failed call and the zero
+  output token call
 - [ ] `server.port` is 11434 for Ollama (not 443)
 
 ## Anti-Patterns to Avoid
 
 - ❌ `gen_ai.system` attribute (deprecated, use `gen_ai.provider.name`)
+- ❌ `gen_ai.client.token.usage` written by the example (use the token histograms and usage counters)
+- ❌ A usage counter `add(0)` for a zero, missing or failed count
 - ❌ Hardcoded `server.port = 443` for Ollama
-- ❌ `token_count or 0` (fails for legitimate zero-token responses — use `is not None`)
+- ❌ `token_count or 0` (fails for legitimate zero-token responses - use `is not None`)
 - ❌ Pricing inline in source code (use `_shared/pricing.json`)
 - ❌ Retry only on network exceptions (retry ALL exceptions)
 - ❌ A custom attribute or metric name placed under `gen_ai.*`, `mcp.*`, or another existing semconv

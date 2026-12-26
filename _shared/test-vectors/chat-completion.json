@@ -81,5 +81,37 @@
     {"metric": "base14.gen_ai.retry.count", "note": "No retries on success"},
     {"metric": "base14.gen_ai.fallback.count", "note": "No fallback on success"},
     {"metric": "base14.gen_ai.error.count", "note": "No errors on success"}
+  ],
+  "expected_usage_counters": [
+    {
+      "name": "gen_ai.client.inference.usage.input_tokens",
+      "records": [
+        {
+          "value": 12,
+          "attrs": {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "anthropic",
+            "gen_ai.request.model": "claude-sonnet-4-20250514",
+            "gen_ai.token.modality": "unknown"
+          }
+        }
+      ],
+      "note": "Provider total, modality unknown"
+    },
+    {
+      "name": "gen_ai.client.inference.usage.output_tokens",
+      "records": [
+        {
+          "value": 5,
+          "attrs": {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "anthropic",
+            "gen_ai.request.model": "claude-sonnet-4-20250514",
+            "gen_ai.token.modality": "unknown"
+          }
+        }
+      ],
+      "note": "Provider total, modality unknown"
+    }
   ]
 }

@@ -1,0 +1,103 @@
+{
+  "description": "Every attempt fails and no fallback is configured - the call raises, and duration and token histograms are still recorded with error.type",
+  "setup": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-20250514",
+    "fallback_provider": null,
+    "note": "No fallback provider, or a fallback equal to the primary. The gateway raises after its attempts."
+  },
+  "mock_behavior": {
+    "attempts": "raise Exception('Service unavailable') on all 3 attempts"
+  },
+  "expected_error": {
+    "raised": true,
+    "error.type": "Exception"
+  },
+  "expected_span": {
+    "name": "chat claude-sonnet-4-20250514",
+    "status": "ERROR",
+    "attributes": {
+      "gen_ai.operation.name": "chat",
+      "gen_ai.provider.name": "anthropic",
+      "gen_ai.request.model": "claude-sonnet-4-20250514",
+      "error.type": "Exception",
+      "server.address": "api.anthropic.com",
+      "server.port": 443
+    },
+    "events": [
+      {
+        "name": "gen_ai.client.inference.operation.details",
+        "note": "Only present when OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true. Carries error.type and the input messages; no gen_ai.output.messages, since the call produced no output."
+      }
+    ]
+  },
+  "expected_metrics": [
+    {
+      "name": "gen_ai.client.inference.duration",
+      "every_record": {
+        "attrs": {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": "anthropic",
+          "gen_ai.request.model": "claude-sonnet-4-20250514",
+          "error.type": "Exception"
+        }
+      },
+      "note": "At least one record, each with a positive value and error.type. A gateway that records per call has one record; one that records per attempt has three."
+    },
+    {
+      "name": "gen_ai.client.inference.operation.input_tokens",
+      "every_record": {
+        "value": 0,
+        "attrs": {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": "anthropic",
+          "gen_ai.request.model": "claude-sonnet-4-20250514",
+          "error.type": "Exception"
+        }
+      },
+      "note": "Recorded as 0 with error.type, since no response was received"
+    },
+    {
+      "name": "gen_ai.client.inference.operation.output_tokens",
+      "every_record": {
+        "value": 0,
+        "attrs": {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": "anthropic",
+          "gen_ai.request.model": "claude-sonnet-4-20250514",
+          "error.type": "Exception"
+        }
+      },
+      "note": "Recorded as 0 with error.type, since no response was received"
+    },
+    {
+      "name": "base14.gen_ai.retry.count",
+      "value": 2,
+      "note": "3 attempts = 2 retries"
+    },
+    {
+      "name": "base14.gen_ai.error.count",
+      "value": 1,
+      "attrs": {
+        "gen_ai.provider.name": "anthropic",
+        "error.type": "Exception"
+      }
+    }
+  ],
+  "expected_usage_counters": [
+    {
+      "name": "gen_ai.client.inference.usage.input_tokens",
+      "records": [],
+      "note": "No data point: a failed call has no positive count to add"
+    },
+    {
+      "name": "gen_ai.client.inference.usage.output_tokens",
+      "records": [],
+      "note": "No data point: a failed call has no positive count to add"
+    }
+  ],
+  "not_expected": [
+    {"metric": "base14.gen_ai.fallback.count", "note": "No fallback configured"},
+    {"metric": "base14.gen_ai.cost", "note": "No cost for a failed call"}
+  ]
+}

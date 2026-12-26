@@ -1,8 +1,8 @@
-version: "1.0"
+version: "2.0"
 # OTel GenAI Semantic Conventions
-# Source: open-telemetry/semantic-conventions-genai (repo, checked 2026-09-15).
-# The repo has no tagged release, so it is cited by repo and date, not by version.
-# https://github.com/open-telemetry/semantic-conventions-genai
+# Source: open-telemetry/semantic-conventions-genai, semconv-genai v0.1.0
+# (2026-11-21), development stability.
+# https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0
 #
 # This file is the canonical specification for the LLM gateway contract
 # shared across all Base14 AI examples. Each language implements this
@@ -13,7 +13,6 @@ version: "1.0"
 # a base14. prefix, per the naming guidance at
 # https://github.com/open-telemetry/semantic-conventions/blob/main/docs/general/naming.md
 #
-
 providers:
   anthropic:
     server_address: "api.anthropic.com"
@@ -29,7 +28,7 @@ providers:
     semconv_name: "gcp.gemini"
   ollama:
     server_address: "localhost"        # overridden by OLLAMA_BASE_URL env var
-    server_port: 11434                 # NOT 443 — Ollama runs on 11434
+    server_port: 11434                 # NOT 443 - Ollama runs on 11434
     semconv_name: "ollama"
     openai_compatible: true            # uses OpenAI SDK with custom base_url
 
@@ -57,71 +56,328 @@ spans:
         - gen_ai.agent.name: "{agent_name}"     # for per-agent cost attribution
         - base14.campaign_id: "{campaign_id}"    # for per-campaign cost attribution, base14. prefix per naming rule above
     events:
-      # gen_ai.user.message and gen_ai.assistant.message are removed from the
-      # semconv. gen_ai.client.inference.operation.details is their replacement:
-      # one event per call. Per gen-ai-events.md, gen_ai.input.messages,
-      # gen_ai.output.messages and gen_ai.system_instructions are Opt-In
-      # attributes on this event, not a separate body-field section.
+      # One gen_ai.client.inference.operation.details event per call, on the
+      # chat span. gen_ai.input.messages, gen_ai.output.messages and
+      # gen_ai.system_instructions are Opt-In attributes on this event. Their
+      # values are structured (semconv type `any`); see content_capture for the
+      # shape, the per-text-value caps and the JSON-string fallback per language.
       - name: "gen_ai.client.inference.operation.details"
         condition: "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true"
         attributes:
+          required:
+            - gen_ai.operation.name: "chat"
+            - gen_ai.provider.name: "{provider_semconv_name}"
+          conditionally_required:
+            - gen_ai.request.model: "{model}"
+            - error.type: "{exception class name, if the call failed}"
           opt_in:
-            - gen_ai.input.messages: "{scrubbed_prompt, max 1000 chars}"
-            - gen_ai.output.messages: "{scrubbed_completion, max 2000 chars}"
-            - gen_ai.system_instructions: "{scrubbed_system, max 500 chars, omit if empty}"
+            - gen_ai.input.messages: "{scrubbed input messages, structured}"
+            - gen_ai.output.messages: "{scrubbed output messages, structured, omitted on a failed call with no output}"
+            - gen_ai.system_instructions: "{scrubbed system instructions, structured, omitted if empty}"
     error_attributes:
       - error.type: "{exception class name}"
 
 metrics:
-  # Token and duration metrics follow gen-ai-token-metrics.md and
-  # client-inference.md. Record them for every inference call, failed ones
-  # included, with error.type set when the call failed. Examples that rely on
-  # library instrumentation (LangChain, Spring AI, Agent Framework) emit the
-  # older gen_ai.client.token.usage and gen_ai.client.operation.duration names
-  # until those libraries move to the new ones.
-  - name: gen_ai.client.inference.operation.input_tokens
+  # Names, instruments, units and bucket boundaries follow semconv-genai v0.1.0
+  # (gen-ai-token-metrics.md, client-inference.md, client-embeddings.md,
+  # retrieval.md, execute-tool.md, gen-ai-metrics.md).
+  #
+  # Each gen_ai.* entry carries two keys that are not part of the semconv:
+  #   operations: the gen_ai.operation.name values the metric covers.
+  #   emit: when a metric is expected for one of those operations.
+  #     always         one record per operation, failed operations included.
+  #     when_positive  only strictly positive contributions; nothing is recorded
+  #                    for a zero or missing count. positive_from names the
+  #                    histogram whose sum shows whether a positive count existed.
+  #     when_reported  only when the provider reports a positive count.
+  #     streaming      streaming calls only.
+  #     optional       not expected for the examples' operations.
+  #
+  # Record the inference metrics for every inference call, failed ones included,
+  # with error.type set when the call failed. The token histograms record 0
+  # when no response was received or it had no usage. A call with no reported
+  # positive count (including a failed call with no response) adds nothing to
+  # the usage counters; a failed call that did report usage still adds it.
+
+  - name: gen_ai.client.inference.duration
     type: histogram
-    unit: "{token}"
-    description: "Input tokens per inference call"
-    bucket_boundaries: [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864]
+    unit: s
+    description: "End-to-end duration of an inference call"
+    bucket_boundaries: [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+    operations: [chat, generate_content, text_completion]
+    emit: always
     required_attrs:
       - gen_ai.operation.name
       - gen_ai.provider.name
     conditionally_required_attrs:
       - gen_ai.request.model   # if available
       - error.type             # if the call failed
+      - server.port            # if server.address is set
+    recommended_attrs:
+      - server.address
+      - gen_ai.response.model
+
+  - name: gen_ai.client.inference.operation.input_tokens
+    type: histogram
+    unit: "{token}"
+    description: "Input tokens per inference call; 0 when no response was received or it had no usage"
+    bucket_boundaries: [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864]
+    operations: [chat, generate_content, text_completion]
+    emit: always
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+    conditionally_required_attrs:
+      - gen_ai.request.model
+      - error.type
+      - server.port
+    recommended_attrs:
+      - server.address
+      - gen_ai.response.model
 
   - name: gen_ai.client.inference.operation.output_tokens
     type: histogram
     unit: "{token}"
-    description: "Output tokens per inference call"
+    description: "Output tokens per inference call; 0 when no response was received or it had no usage"
     bucket_boundaries: [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864]
+    operations: [chat, generate_content, text_completion]
+    emit: always
     required_attrs:
       - gen_ai.operation.name
       - gen_ai.provider.name
     conditionally_required_attrs:
       - gen_ai.request.model
       - error.type
+      - server.port
+    recommended_attrs:
+      - server.address
+      - gen_ai.response.model
 
-  - name: gen_ai.client.inference.duration
+  # Usage counters. Each measurement is a known, strictly positive count:
+  # skip the add when the count is zero or missing. Contributions from
+  # successful and failed calls both count. gen_ai.token.modality is
+  # required; record the provider's total as "unknown" unless the provider
+  # reports a per-modality breakdown (text, image, audio), and record any
+  # remainder of a breakdown as "unknown". Counters carry no error.type.
+  - name: gen_ai.client.inference.usage.input_tokens
+    type: counter
+    unit: "{token}"
+    description: "Input tokens used, including cached tokens"
+    operations: [chat, generate_content, text_completion]
+    emit: when_positive
+    positive_from: gen_ai.client.inference.operation.input_tokens
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+      - gen_ai.token.modality
+    conditionally_required_attrs:
+      - gen_ai.request.model
+      - server.port
+    recommended_attrs:
+      - server.address
+      - gen_ai.response.model
+
+  - name: gen_ai.client.inference.usage.output_tokens
+    type: counter
+    unit: "{token}"
+    description: "Output tokens used, including reasoning tokens"
+    operations: [chat, generate_content, text_completion]
+    emit: when_positive
+    positive_from: gen_ai.client.inference.operation.output_tokens
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+      - gen_ai.token.modality
+    conditionally_required_attrs:
+      - gen_ai.request.model
+      - server.port
+    recommended_attrs:
+      - server.address
+      - gen_ai.response.model
+
+  - name: gen_ai.client.inference.usage.cache_read.input_tokens
+    type: counter
+    unit: "{token}"
+    description: "Input tokens served from a provider-managed cache, a subset of usage.input_tokens"
+    operations: [chat, generate_content, text_completion]
+    emit: when_reported
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+      - gen_ai.token.modality
+
+  - name: gen_ai.client.inference.usage.cache_write.input_tokens
+    type: counter
+    unit: "{token}"
+    description: "Input tokens written to a provider-managed cache, a subset of usage.input_tokens"
+    operations: [chat, generate_content, text_completion]
+    emit: when_reported
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+      - gen_ai.token.modality
+
+  - name: gen_ai.client.inference.usage.reasoning.output_tokens
+    type: counter
+    unit: "{token}"
+    description: "Output tokens used for reasoning, a subset of usage.output_tokens; no modality attribute"
+    operations: [chat, generate_content, text_completion]
+    emit: when_reported
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+
+  - name: gen_ai.client.inference.time_to_first_chunk
     type: histogram
     unit: s
-    description: "Wall-clock duration of an inference call"
+    description: "Time from the start of a streaming inference call to its first chunk"
     bucket_boundaries: [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+    operations: [chat, generate_content, text_completion]
+    emit: streaming
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+
+  - name: gen_ai.client.inference.time_per_output_chunk
+    type: histogram
+    unit: s
+    description: "Time per output chunk after the first one, for streaming inference calls"
+    bucket_boundaries: [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+    operations: [chat, generate_content, text_completion]
+    emit: streaming
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+
+  - name: gen_ai.client.embeddings.duration
+    type: histogram
+    unit: s
+    description: "End-to-end duration of an embeddings call"
+    bucket_boundaries: [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+    operations: [embeddings]
+    emit: always
+    required_attrs:
+      - gen_ai.operation.name    # "embeddings"
+      - gen_ai.provider.name
+    conditionally_required_attrs:
+      - gen_ai.request.model
+      - error.type
+      - server.port
+    recommended_attrs:
+      - server.address
+      - gen_ai.response.model
+
+  - name: gen_ai.client.embeddings.operation.input_tokens
+    type: histogram
+    unit: "{token}"
+    description: "Input tokens per embeddings call; 0 when no response was received or it had no usage"
+    bucket_boundaries: [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864]
+    operations: [embeddings]
+    emit: always
     required_attrs:
       - gen_ai.operation.name
       - gen_ai.provider.name
     conditionally_required_attrs:
       - gen_ai.request.model
       - error.type
+      - server.port
+    recommended_attrs:
+      - server.address
+      - gen_ai.response.model
 
-  # Non-inference operations such as embeddings record their duration here.
-  # The semconv defines no token metric for them; keep the counts on the span.
+  - name: gen_ai.retrieval.duration
+    type: histogram
+    unit: s
+    description: "Duration of a retrieval operation, from query to returned documents"
+    bucket_boundaries: [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+    operations: [retrieval]
+    emit: always
+    required_attrs:
+      - gen_ai.operation.name    # "retrieval"
+    conditionally_required_attrs:
+      - error.type
+
+  # Agent and tool metrics, for examples that run an in-process agent loop or
+  # execute tools. gen_ai.invoke_agent.duration matches the duration of the
+  # gen_ai.invoke_agent.internal span. Workflows record as agents: the
+  # workflow name goes in gen_ai.agent.name.
+  - name: gen_ai.invoke_agent.duration
+    type: histogram
+    unit: s
+    description: "End-to-end duration of one in-process agent or workflow invocation"
+    bucket_boundaries: [0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8, 25.6, 51.2, 102.4, 204.8, 409.6, 900, 1800, 3600, 7200, 14400, 43200, 86400]
+    operations: [invoke_agent]
+    emit: always
+    required_attrs:
+      - gen_ai.operation.name    # "invoke_agent"
+    conditionally_required_attrs:
+      - gen_ai.agent.name
+      - error.type
+    recommended_attrs:
+      - gen_ai.request.model     # only when the agent has a single model
+
+  - name: gen_ai.invoke_agent.inference_calls
+    type: histogram
+    unit: "{inference_call}"
+    description: "Inference calls issued by one agent invocation, failed ones included; 0 when it issued none"
+    bucket_boundaries: [1, 2, 4, 8, 16, 32, 64, 128]
+    operations: [invoke_agent]
+    emit: always
+    required_attrs:
+      - gen_ai.operation.name
+    conditionally_required_attrs:
+      - gen_ai.agent.name
+
+  - name: gen_ai.invoke_agent.tool_calls
+    type: histogram
+    unit: "{tool_call}"
+    description: "Client-side tool calls issued by one agent invocation, failed ones included; 0 when it issued none"
+    bucket_boundaries: [1, 2, 4, 8, 16, 32, 64, 128]
+    operations: [invoke_agent]
+    emit: always
+    required_attrs:
+      - gen_ai.operation.name
+    conditionally_required_attrs:
+      - gen_ai.agent.name
+
+  - name: gen_ai.execute_tool.duration
+    type: histogram
+    unit: s
+    description: "Duration of one tool execution"
+    bucket_boundaries: [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+    operations: [execute_tool]
+    emit: always
+    required_attrs:
+      - gen_ai.tool.name
+    conditionally_required_attrs:
+      - gen_ai.agent.name
+      - error.type
+    recommended_attrs:
+      - gen_ai.tool.type
+
+  # Remote agent invocations (a CLIENT invoke_agent span). No example invokes
+  # a remote agent today.
+  - name: gen_ai.client.invoke_agent.duration
+    type: histogram
+    unit: s
+    description: "End-to-end duration of a remote agent invocation"
+    bucket_boundaries: [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+    operations: [invoke_agent]
+    emit: optional
+    required_attrs:
+      - gen_ai.operation.name
+      - gen_ai.provider.name
+
+  # Only for operations with no dedicated duration metric (for example
+  # fetch_response). Inference, embeddings, retrieval, invoke_agent and
+  # execute_tool must not record here.
   - name: gen_ai.client.operation.duration
     type: histogram
     unit: s
-    description: "Wall-clock duration of a non-inference GenAI operation"
+    description: "Duration of a GenAI operation that has no dedicated duration metric"
     bucket_boundaries: [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92]
+    operations: []
+    emit: optional
     required_attrs:
       - gen_ai.operation.name
     conditionally_required_attrs:
@@ -157,6 +413,38 @@ metrics:
       - gen_ai.provider.name
       - error.type
 
+# Names that v0.1.0 replaces. Examples do not write them, and do not dual-emit
+# them beside the new names. A name a library emits on its own is listed as
+# library-emitted for that example instead of being rewritten.
+replaced_metrics:
+  - name: gen_ai.client.token.usage
+    replaced_by:
+      - gen_ai.client.inference.operation.input_tokens
+      - gen_ai.client.inference.operation.output_tokens
+      - gen_ai.client.inference.usage.input_tokens
+      - gen_ai.client.inference.usage.output_tokens
+      - gen_ai.client.embeddings.operation.input_tokens
+  - name: gen_ai.client.operation.duration
+    # Still valid for operations without a dedicated metric; replaced only
+    # for the operations listed here.
+    only_for_operations: [chat, generate_content, text_completion, embeddings, retrieval, invoke_agent, execute_tool]
+    replaced_by:
+      - gen_ai.client.inference.duration
+      - gen_ai.client.embeddings.duration
+      - gen_ai.retrieval.duration
+      - gen_ai.invoke_agent.duration
+      - gen_ai.execute_tool.duration
+      - gen_ai.client.invoke_agent.duration
+  - name: gen_ai.client.operation.time_to_first_chunk
+    replaced_by:
+      - gen_ai.client.inference.time_to_first_chunk
+  - name: gen_ai.client.operation.time_per_output_chunk
+    replaced_by:
+      - gen_ai.client.inference.time_per_output_chunk
+  - name: gen_ai.invoke_workflow.duration
+    replaced_by:
+      - gen_ai.invoke_agent.duration
+
 error_resilience:
   retry:
     max_attempts: 3
@@ -164,7 +452,7 @@ error_resilience:
     multiplier: 1
     min_wait_s: 1
     max_wait_s: 10
-    retry_on: all_exceptions   # NOT network-only — catch everything
+    retry_on: all_exceptions   # NOT network-only - catch everything
   fallback:
     enabled: true
     strategy: provider_switch
@@ -173,13 +461,67 @@ error_resilience:
 content_capture:
   env_var: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
   default: false
-  pii_scrubbing: required
-  truncation:
-    prompt: 1000
-    system: 500
-    completion: 2000
+  # With capture off, no message attributes and no details event appear.
+  pii_scrubbing: required   # every string value in the structure, tool call arguments and responses included
+  # The minimum every example that captures content scrubs. Examples may scrub more (card
+  # numbers, SSNs, tokens, API keys, LinkedIn URLs). Each example keeps its own placeholder;
+  # most use the upper-case type in brackets ([EMAIL], [PHONE], [IP]).
+  pii_scrub_minimum:
+    - email
+    - phone_number
+    - ipv4_address   # each octet 0-255; a dotted quad inside a longer dotted number is kept
+  # Structured values per the semconv JSON schemas
+  # (model/gen-ai/gen-ai-input-messages.json and siblings at v0.1.0).
+  structure:
+    gen_ai.input.messages: '[{"role": "user", "parts": [{"type": "text", "content": "..."}]}]'
+    gen_ai.output.messages: '[{"role": "assistant", "parts": [{"type": "text", "content": "..."}], "finish_reason": "stop"}]'
+    gen_ai.system_instructions: '[{"type": "text", "content": "..."}]'
+    tool_call_part: '{"type": "tool_call", "id": "...", "name": "...", "arguments": {...}}'
+    tool_call_response_part: '{"type": "tool_call_response", "id": "...", "response": ...}'
+  # Caps apply to each text value inside the structure (a part's content, a
+  # tool argument or response string), not to the serialized whole. This
+  # matches how the Python GenAI packages apply the attribute length limit.
+  truncation_per_text_value:
+    input: 1000
+    output: 2000
+    system_instructions: 500
+  # How each language records the structured values on the details span event,
+  # checked against the SDK versions the examples use. json_string means the
+  # structure is serialized with JSON after scrubbing and capping each text
+  # value, so the string is always valid JSON; it is never cut afterwards.
+  encoding:
+    python:
+      record_as: structured
+      note: "opentelemetry-api ~= 1.46 accepts AnyValue maps and lists on spans and logs; util-genai 1.4b0 records content structured."
+    go:
+      record_as: structured
+      note: "otel-go v1.48.0 attribute.Map and attribute.Slice on spans and span events; the OTLP exporter writes them as kvlist and array."
+    rust:
+      record_as: json_string
+      note: "opentelemetry 0.33 span and span event attributes (Value) take only primitives and homogeneous arrays. Log records (AnyValue) take maps and lists."
+    nodejs:
+      record_as: json_string
+      note: "@opentelemetry/api 1.10 and sdk-trace 3.2.0 accept AnyValue on span attributes but only simple values on span event attributes. Log records take AnyValue."
+    java:
+      record_as: structured
+      note: "opentelemetry-api 1.68 AttributeKey.valueKey with Value maps and lists on spans, span events and log records; the Java agent 2.34.0 bridges VALUE attributes."
+    dotnet:
+      record_as: structured
+      note: "OpenTelemetry.Exporter.OpenTelemetryProtocol 1.22.0 writes dictionary and array tags as kvlist and array on activities, events and logs. agent-rebooking content comes from Agent Framework."
 
 pricing:
   source: "_shared/pricing.json"
   load_at: startup
   fallback_cost: 0.0   # unknown models cost $0.00, not an error
+
+# Shared test vectors in _shared/test-vectors. Each vector describes one
+# gateway call. expected_usage_counters lists, per usage counter, the complete
+# set of data points the call leaves behind: an empty records list means the
+# counter has no data point, and a provider missing from records has none.
+# Records match on the attributes given; other attributes may be present.
+test_vectors:
+  - chat-completion.json      # successful call
+  - chat-with-retry.json      # one failed attempt, then success
+  - chat-with-fallback.json   # primary fails after retries, fallback succeeds
+  - chat-failed.json          # every attempt fails, no fallback
+  - chat-zero-output-tokens.json   # success with a zero output token count

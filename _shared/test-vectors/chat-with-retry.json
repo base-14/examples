@@ -53,5 +53,37 @@
   "not_expected": [
     {"metric": "base14.gen_ai.fallback.count", "note": "Retry succeeded, no fallback needed"},
     {"metric": "base14.gen_ai.error.count", "note": "No unhandled error - retry succeeded"}
+  ],
+  "expected_usage_counters": [
+    {
+      "name": "gen_ai.client.inference.usage.input_tokens",
+      "records": [
+        {
+          "value": 12,
+          "attrs": {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "anthropic",
+            "gen_ai.request.model": "claude-sonnet-4-20250514",
+            "gen_ai.token.modality": "unknown"
+          }
+        }
+      ],
+      "note": "Successful attempt only; the failed attempt adds nothing"
+    },
+    {
+      "name": "gen_ai.client.inference.usage.output_tokens",
+      "records": [
+        {
+          "value": 6,
+          "attrs": {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.provider.name": "anthropic",
+            "gen_ai.request.model": "claude-sonnet-4-20250514",
+            "gen_ai.token.modality": "unknown"
+          }
+        }
+      ],
+      "note": "Successful attempt only; the failed attempt adds nothing"
+    }
   ]
 }
