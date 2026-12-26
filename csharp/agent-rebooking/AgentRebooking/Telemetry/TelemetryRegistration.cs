@@ -15,7 +15,9 @@ internal static class TelemetryRegistration
         .AddHttpClientInstrumentation()
         // Dropping the MCP name here silently costs every mcp.* attribute and the trace
         // context hop into the server. See Telemetry/Sources.cs.
-        .AddSource(Sources.TraceSourceNames);
+        .AddSource(Sources.TraceSourceNames)
+        // Ahead of the exporter Program.cs adds after this, so only scrubbed content is exported.
+        .AddProcessor(new ContentScrubProcessor());
 
     public static MeterProviderBuilder ConfigureMetrics(MeterProviderBuilder metrics) => metrics
         .AddAspNetCoreInstrumentation()

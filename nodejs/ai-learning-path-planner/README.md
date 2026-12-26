@@ -34,7 +34,8 @@ Mastra variant is covered by
 4. Wrap the Ollama model with `wrapLanguageModel` and `providerId: "ollama"`, so spans and metrics carry
    `gen_ai.provider.name` `ollama`.
 5. Add the `signal_to_metrics` connector in `config/otel-collector.yaml`, which derives the
-   `gen_ai.client.inference.operation.*` token histograms from `chat` spans.
+   `gen_ai.client.inference.operation.*` token histograms and the `gen_ai.client.inference.usage.*` token usage
+   counters from `chat` spans.
 6. Set `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` and
    `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` as `.env.example` and `compose.yaml` ship them.
 
@@ -161,7 +162,7 @@ they turn the export off rather than stopping anything.
 | `MAX_SUBTOPICS` | `8` | Caps the fan-out. |
 | `MAX_ESCALATIONS` | `2` | Caps escalations from the small tier to the large one, per run. |
 | `ALLOW_HOSTED_PROVIDER` | unset | The service refuses to construct a hosted provider unless this is `true`. |
-| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Prompts and completions off. Token counts are recorded either way. |
+| `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` | `false` | Prompts and completions off. Token counts are recorded either way. When on, the content is PII-scrubbed before export. |
 | `OTEL_SERVICE_NAME` | `ai-learning-path-planner` | `src/telemetry.ts` sets the same name in the resource, so a host run needs nothing. Set here it wins over that, which is how `compose.yaml` and the scripts name the service. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Where the app sends OTLP. `compose.yaml` fixes it to `http://otel-collector:4318`, which is the only name that resolves inside the network, so it is not interpolated from `.env`. A host run wants the default. |
 | `OTEL_RESOURCE_ATTRIBUTES` | unset | `compose.yaml` sets `service.namespace=examples` plus the two environment keys from `SCOUT_ENVIRONMENT`. |
@@ -362,21 +363,30 @@ The cost, fan-out and duration bucket boundaries are set explicitly rather than 
 start at 0 and jump to 5 and would put every measurement this service produces in one bucket.
 
 `@ai-sdk/otel` records `gen_ai.client.inference.duration` itself, one point per model call. It records no token
-metrics, so the collector's `signal_to_metrics` connector derives the two token histograms from `chat` spans:
+metrics, so the collector's `signal_to_metrics` connector derives the two token histograms and the two token usage
+counters from `chat` spans:
 
 | Metric | Type | Source | Attributes |
 | --- | --- | --- | --- |
 | `gen_ai.client.inference.duration` | histogram, seconds | `@ai-sdk/otel`; the collector under Mastra | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `error.type` on a failed call |
 | `gen_ai.client.inference.operation.input_tokens` | histogram, tokens, from `gen_ai.usage.input_tokens` | collector | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model` |
 | `gen_ai.client.inference.operation.output_tokens` | histogram, tokens, from `gen_ai.usage.output_tokens` | collector | The same |
+| `gen_ai.client.inference.usage.input_tokens` | counter, tokens, from `gen_ai.usage.input_tokens` | collector | The same, plus `gen_ai.token.modality=unknown` |
+| `gen_ai.client.inference.usage.output_tokens` | counter, tokens, from `gen_ai.usage.output_tokens` | collector | The same, plus `gen_ai.token.modality=unknown` |
 
 Under `PLANNER_FRAMEWORK=mastra` the bridge records no metrics, so the connector also derives
 `gen_ai.client.inference.duration` from the bridge's `chat` spans. The rule matches the `@mastra/otel-bridge`
 scope only, so the AI SDK's own points are not counted twice.
 
 The connector counts only `chat` spans. `invoke_agent` spans carry the same tokens summed over the run, so
-counting both would double them. The bucket boundaries are the ones the GenAI conventions advise. The connector
-emits delta temporality.
+counting both would double them. The usage counters add only a positive count: a `chat` span with a zero or
+missing token count adds no point, while the histograms still record a zero. The spans report totals, so the
+counters carry `gen_ai.token.modality=unknown`. The bucket boundaries are the ones the GenAI conventions advise.
+The connector emits delta temporality.
+
+`@ai-sdk/otel` also sets `gen_ai.client.operation.duration`, `gen_ai.client.operation.time_to_first_chunk`,
+`gen_ai.client.operation.time_per_output_chunk` and `gen_ai.execute_tool.duration` as span attributes. They are
+not metrics. Neither framework records the `gen_ai.invoke_agent.*` or `gen_ai.execute_tool.duration` metrics.
 
 `base14.gen_ai.tool_definition.tokens` is an estimate, not a token count. No tokeniser is available for a local
 Ollama model, so the value is the serialised tool definitions' character count divided by four, with the `$schema`
@@ -508,10 +518,10 @@ verifying the hosted side by hand.
 
 ## Known gaps
 
-In `@ai-sdk/otel` 1.0.173 with `ai` 7.0.173:
+In `@ai-sdk/otel` 1.0.206 with `ai` 7.1.15:
 
 - **No token metrics and no logs.** Token counts are span attributes only. The collector derives the token
-  histograms, and the service's logs come from pino.
+  histograms and usage counters, and the service's logs come from pino.
 - **No `error.type`.** A failed call gets an error status and a recorded exception, plus
   `http.response.status_code` when the provider returned one.
 - **No `server.address` or `server.port`** on `chat` spans. The child HTTP client span has them.
@@ -520,6 +530,13 @@ In `@ai-sdk/otel` 1.0.173 with `ai` 7.0.173:
 - **No `gen_ai.conversation.id`.** The example sets it through `enrichSpan`.
 - **Content capture is on by default.** `recordInputs` and `recordOutputs` default to `true`, and no
   `OTEL_*` variable is read. The example sets both from `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`.
+- **Captured content is scrubbed by pattern.** The libraries scrub nothing. `ContentScrubSpanProcessor` in
+  `src/telemetry/scrub.ts` replaces emails, IPv4 addresses and phone numbers in every string inside
+  `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.call.arguments`,
+  `gen_ai.tool.call.result` and Mastra's `mastra.*.input` and `mastra.*.output`, on spans and span events, before
+  export. It runs at span end, after the libraries write their last attribute. Matching is by regular expression,
+  so names, postal addresses and other free-text PII pass through, as does content in attributes outside that
+  list.
 - **`OTEL_SEMCONV_STABILITY_OPT_IN` is not read.** The attribute names are fixed by the `@ai-sdk/otel` version.
 
 The example's own gaps:

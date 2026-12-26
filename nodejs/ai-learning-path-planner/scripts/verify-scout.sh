@@ -909,8 +909,8 @@ fi
 
 # --- 4. Metrics ------------------------------------------------------------
 #
-# Six instruments from the app, one point each, tagged, plus the three GenAI inference
-# metrics the collector derives from chat spans. The Node metric reader exports on a 60s
+# Six instruments from the app, one point each, tagged, plus the GenAI inference duration
+# and the token histograms and usage counters the collector derives from chat spans. The Node metric reader exports on a 60s
 # period, so these land up to a minute after the runs finish.
 echo ""
 heading "=== 4. Metrics ==="
@@ -952,10 +952,14 @@ metric_point_tagged "base14.gen_ai.tool_definition.tokens tagged role=lead" \
 metric_point_tagged "base14.gen_ai.tool_definition.tokens tagged role=researcher" \
     "base14.gen_ai.tool_definition.tokens" "role: Str(researcher)"
 
-echo "  $(dim "--- the GenAI client metrics: duration from @ai-sdk/otel, tokens derived by the collector ---")"
+echo "  $(dim "--- the GenAI client metrics: duration from @ai-sdk/otel, token histograms and usage counters derived by the collector ---")"
 log_has "gen_ai.client.inference.duration"                "Name: gen_ai.client.inference.duration"
 log_has "gen_ai.client.inference.operation.input_tokens"  "Name: gen_ai.client.inference.operation.input_tokens"
 log_has "gen_ai.client.inference.operation.output_tokens" "Name: gen_ai.client.inference.operation.output_tokens"
+log_has "gen_ai.client.inference.usage.input_tokens"      "Name: gen_ai.client.inference.usage.input_tokens"
+log_has "gen_ai.client.inference.usage.output_tokens"     "Name: gen_ai.client.inference.usage.output_tokens"
+metric_point_tagged "gen_ai.client.inference.usage.input_tokens tagged gen_ai.token.modality=unknown" \
+    "gen_ai.client.inference.usage.input_tokens" "gen_ai.token.modality: Str(unknown)"
 metric_point_tagged "gen_ai.client.inference.operation.input_tokens tagged gen_ai.provider.name=ollama" \
     "gen_ai.client.inference.operation.input_tokens" "gen_ai.provider.name: Str(ollama)"
 metric_point_tagged "gen_ai.client.inference.duration tagged gen_ai.provider.name=ollama" \

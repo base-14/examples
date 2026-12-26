@@ -9,13 +9,12 @@ import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { NodeSDK } from "@opentelemetry/sdk-node";
-import { BatchSpanProcessor } from "@opentelemetry/sdk-trace";
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from "@opentelemetry/semantic-conventions";
 import { registerTelemetry } from "ai";
 import { loadConfig } from "./config.js";
 import { assertPriceModelIsKnown } from "./llm/cost.js";
-import { enrichSpan, PlanCostSpanProcessor } from "./telemetry/enrich.js";
-import { MastraPlanSpanProcessor } from "./telemetry/plan-context.js";
+import { enrichSpan } from "./telemetry/enrich.js";
+import { spanProcessors } from "./telemetry/span-processors.js";
 
 // Loaded with `node --import`, so this runs before the app's first import. Under ESM the HTTP
 // server span is missing entirely unless the loader hook is registered before anything imports
@@ -40,12 +39,7 @@ const sdk = new NodeSDK({
     [ATTR_SERVICE_NAME]: "ai-learning-path-planner",
     [ATTR_SERVICE_VERSION]: version,
   }),
-  spanProcessors: [
-    // Acts on Mastra's spans only, so it is inert under PLANNER_FRAMEWORK=ai-sdk.
-    new MastraPlanSpanProcessor(config.captureMessageContent),
-    new PlanCostSpanProcessor(config),
-    new BatchSpanProcessor({ exporter: new OTLPTraceExporter() }),
-  ],
+  spanProcessors: spanProcessors(config, new OTLPTraceExporter()),
   metricReaders: [
     new PeriodicExportingMetricReader({
       exporter: new OTLPMetricExporter(),

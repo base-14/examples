@@ -32,10 +32,10 @@ from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import SERVICE_INSTANCE_ID as SERVICE_INSTANCE_ID_ATTRIBUTE
 from opentelemetry.sdk.resources import SERVICE_NAME as SERVICE_NAME_ATTRIBUTE
 from opentelemetry.sdk.resources import OTELResourceDetector, Resource
-from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace import Event, ReadableSpan
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
 from opentelemetry.sdk.util import BoundedList
-from opentelemetry.trace import StatusCode
+from opentelemetry.trace import Status, StatusCode
 from opentelemetry.util.types import AttributeValue
 from pydantic_ai import Agent
 from pydantic_ai.durable_exec.temporal import PydanticAIPlugin
@@ -52,6 +52,7 @@ from temporalio.runtime import OpenTelemetryConfig, Runtime, TelemetryConfig
 
 from kyc_onboarding.agents.prompts import PROMPT_VERSION_METADATA_KEY
 from kyc_onboarding.attributes import PROMPT_VERSION_ATTRIBUTE
+from kyc_onboarding.pii import scrub, scrubbed_attributes, scrubbed_content_attributes
 
 
 if TYPE_CHECKING:
@@ -154,18 +155,41 @@ def _error_type_attributes(span: ReadableSpan) -> dict[str, AttributeValue]:
     return {}
 
 
+def _scrubbed_event(event: Event) -> Event:
+    attributes = event.attributes or {}
+    changed = scrubbed_attributes(attributes)
+    if not changed:
+        return event
+    merged = BoundedAttributes(attributes={**attributes, **changed})
+    merged.dropped = event.dropped_attributes
+    return Event(event.name, merged, event.timestamp)
+
+
+def _scrubbed_status(status: Status) -> Status:
+    if status.description is None:
+        return status
+    description = scrub(status.description)
+    return status if description == status.description else Status(status.status_code, description)
+
+
 def _with_derived_attributes(span: ReadableSpan) -> ReadableSpan:
     attributes = span.attributes or {}
     derived = {
         **_cost_attributes(attributes),
         **_prompt_version_attributes(attributes),
         **_error_type_attributes(span),
+        **scrubbed_content_attributes(attributes),
     }
-    if not derived:
+    scrubbed_events = [_scrubbed_event(event) for event in span.events]
+    events_changed = any(
+        scrubbed is not event for scrubbed, event in zip(scrubbed_events, span.events, strict=True)
+    )
+    status = _scrubbed_status(span.status)
+    if not derived and not events_changed and status is span.status:
         return span
     merged = BoundedAttributes(attributes={**attributes, **derived})
     merged.dropped = span.dropped_attributes
-    events = BoundedList.from_seq(None, span.events)
+    events = BoundedList.from_seq(None, scrubbed_events)
     events.dropped = span.dropped_events
     links = BoundedList.from_seq(None, span.links)
     links.dropped = span.dropped_links
@@ -179,7 +203,7 @@ def _with_derived_attributes(span: ReadableSpan) -> ReadableSpan:
         links=links,
         kind=span.kind,
         instrumentation_scope=span.instrumentation_scope,
-        status=span.status,
+        status=status,
         start_time=span.start_time,
         end_time=span.end_time,
     )
@@ -190,9 +214,11 @@ class CostAndErrorAttributingSpanExporter(SpanExporter):
 
     `chat` spans get their cost. `invoke_agent` spans get `base14.prompt.version`, copied out
     of the run's `metadata` JSON. `chat` and `invoke_agent` spans with error status get
-    `error.type` from their first recorded exception. Pydantic AI owns these spans, and a
-    finished span's attributes are frozen, so each changed span is rebuilt instead, keeping
-    its drop counts.
+    `error.type` from their first recorded exception. Captured content attributes, event
+    attributes and the status description have emails, IPv4 addresses and phone numbers
+    scrubbed (see `kyc_onboarding.pii`), since exception messages can quote content. Pydantic
+    AI owns these spans, and a finished span's attributes are frozen, so each changed span is
+    rebuilt instead, keeping its drop counts.
     """
 
     def __init__(self, wrapped: SpanExporter) -> None:

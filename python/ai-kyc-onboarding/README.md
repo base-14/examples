@@ -7,7 +7,7 @@ before it approves, asks for documents again or escalates to a human reviewer. A
 a review, survive a worker crash, and still come out as one trace, with trace-correlated logs and application metrics
 exported to base14 Scout.
 
-**Stack**: Python 3.15 · FastAPI 0.168 · Pydantic AI 2.81 · Temporal (Python SDK 1.38, server 1.32) · PostgreSQL 18 ·
+**Stack**: Python 3.15 · FastAPI 0.168 · Pydantic AI 2.83 · Temporal (Python SDK 1.38, server 1.32) · PostgreSQL 18 ·
 Ollama (local models) · OpenTelemetry SDK 1.46 · base14 Scout
 
 One of the [Python examples](../README.md) in base14's [OpenTelemetry examples](../../README.md) repository. For an
@@ -29,7 +29,7 @@ All of it lives in `src/kyc_onboarding/telemetry.py`. The API (`main.py`) and th
    metrics recorded and lines logged from workflow code are dropped during replay. Route standard `logging` into the
    logger provider with `LoggingHandler`.
 4. Call `Agent.instrument_all(InstrumentationSettings(include_content=...))` so every Pydantic AI agent emits GenAI
-   spans (`invoke_agent`, `chat`, `execute_tool`) and the `gen_ai.client.token.usage` metric.
+   spans (`invoke_agent`, `chat`, `execute_tool`) and Pydantic AI's `gen_ai.client.token.usage` metric.
 5. Connect the client with `plugins=[PydanticAIPlugin(), OpenTelemetryPlugin(add_temporal_spans=True)]`.
    `OpenTelemetryPlugin` propagates trace context through Temporal and adds the `StartWorkflow`, `RunWorkflow`,
    `StartActivity`, `RunActivity`, signal, update and query spans. `PydanticAIPlugin` registers the agent activities.
@@ -241,8 +241,9 @@ It reads the collector's `debug` output and self-metrics for the run and checks,
 `POST /cases > StartWorkflow > RunWorkflow`, the expected span names and wait spans, the links from arrival spans to
 the signal and update handler spans, the case log lines on the right spans, the `base14.*` and `gen_ai.*` attributes,
 and each scenario's failure shape. It also checks that every application metric data point the run should produce is
-there, and that the Scout exporter sent spans, log records and metric points with no failures. Do not restart the
-collector between the run and the verification, since its self-metrics reset on restart.
+there, that Pydantic AI's `gen_ai.client.token.usage` has `input` and `output` points, and that the Scout exporter
+sent spans, log records and metric points with no failures. Do not restart the collector between the run and the
+verification, since its self-metrics reset on restart.
 
 ## Telemetry
 
@@ -388,8 +389,14 @@ replay records nothing. Durations are in workflow time, and the histograms share
 | `base14.kyc.review.wait` | histogram, seconds | `base14.kyc.review_decision` (`approve`, `reject` or `expired`) |
 | `base14.kyc.sanctions.checks` | counter, `{check}` | `base14.kyc.sanctions.result` (`clear`, `near_match`, `match` or `error`) |
 
-Pydantic AI adds `gen_ai.client.token.usage`, by `gen_ai.token.type`, model and provider. FastAPI's native telemetry
-adds the `http.server.*` metrics.
+Pydantic AI 2.83.0 adds `gen_ai.client.token.usage`, a histogram of tokens per model response by
+`gen_ai.token.type` (`input`, `output`), with `gen_ai.operation.name`, model and provider. semconv-genai v0.1.0
+(2026-11-21, development stability) does not define this name; its replacements are the
+`gen_ai.client.inference.operation.*` token histograms and the `gen_ai.client.inference.usage.*` counters. The example
+keeps Pydantic AI's metric as it is and does not add the v0.1.0 names. Pydantic AI records no duration metric for model
+requests, agent runs or tool calls. It also defines `operation.cost`, recorded only when it can price a response, and
+`gen_ai.client.operation.time_to_first_chunk`, recorded only for streaming requests, which these agents do not make.
+FastAPI's native telemetry adds the `http.server.*` metrics.
 
 ### Temporal SDK metrics
 
@@ -404,6 +411,11 @@ The Temporal client's runtime exports the SDK's own metrics over OTLP HTTP to th
 fixtures are synthetic. Pydantic AI then records system instructions, prompts, completions, tool arguments and tool
 results on its spans. Set it to `false` for real applicant data. Token counts and the other attributes are recorded
 either way.
+
+Captured content is scrubbed before export. `CostAndErrorAttributingSpanExporter` in `telemetry.py` replaces email
+addresses, IPv4 addresses and phone numbers in every string inside the content attributes, using
+`src/kyc_onboarding/pii.py`. Exception event attributes, other span event attributes and the span status description are scrubbed the same
+way, since an exception message can quote captured content.
 
 Temporal history is a second copy of the same data. The document text travels in the signal payloads and the activity
 inputs, and Temporal stores it whatever the capture setting is.

@@ -1,6 +1,7 @@
 import { type Context, context, createContextKey } from "@opentelemetry/api";
 import type { ReadableSpan, Span, SpanProcessor } from "@opentelemetry/sdk-trace";
 import { MASTRA_SCOPE, type PlanRuntimeContext, planAttributes } from "./enrich.js";
+import { CONTENT_ATTRIBUTES, MASTRA_CONTENT_ATTRIBUTE_PATTERN } from "./scrub.js";
 
 const PLAN_CONTEXT_KEY = createContextKey("base14.plan.runtime-context");
 
@@ -17,16 +18,6 @@ export function withPlanContext<T>(
   }
   return context.with(context.active().setValue(PLAN_CONTEXT_KEY, runtimeContext), run);
 }
-
-// What Mastra puts on a span whether or not content capture is on.
-const CONTENT_ATTRIBUTES = [
-  "gen_ai.input.messages",
-  "gen_ai.output.messages",
-  "gen_ai.system_instructions",
-  "gen_ai.tool.call.arguments",
-  "gen_ai.tool.call.result",
-];
-const CONTENT_ATTRIBUTE_PATTERN = /^mastra\.[a-z_]+\.(input|output)$/;
 
 // The Mastra counterpart of enrichSpan. Registered ahead of the cost processor, which reads
 // base14.plan.id from the span.
@@ -50,7 +41,7 @@ export class MastraPlanSpanProcessor implements SpanProcessor {
       return;
     }
     for (const key of Object.keys(span.attributes)) {
-      if (CONTENT_ATTRIBUTES.includes(key) || CONTENT_ATTRIBUTE_PATTERN.test(key)) {
+      if (CONTENT_ATTRIBUTES.includes(key) || MASTRA_CONTENT_ATTRIBUTE_PATTERN.test(key)) {
         delete span.attributes[key];
       }
     }

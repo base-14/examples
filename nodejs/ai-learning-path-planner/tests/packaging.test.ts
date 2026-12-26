@@ -196,7 +196,14 @@ describe("the healthcheck spans the README says are filtered are filtered", () =
 });
 
 describe("the GenAI client metrics the collector derives from chat spans", () => {
-  type DerivedMetric = { name: string; conditions: string[]; attributes: { key: string }[] };
+  type DerivedMetric = {
+    name: string;
+    unit: string;
+    conditions: string[];
+    attributes: { key: string; default_value?: string }[];
+    histogram?: { value: string };
+    sum?: { value: string; monotonic?: boolean };
+  };
   const derived = () =>
     (
       parse(read("config/otel-collector.yaml")) as {
@@ -209,7 +216,67 @@ describe("the GenAI client metrics the collector derives from chat spans", () =>
       "gen_ai.client.inference.duration",
       "gen_ai.client.inference.operation.input_tokens",
       "gen_ai.client.inference.operation.output_tokens",
+      "gen_ai.client.inference.usage.input_tokens",
+      "gen_ai.client.inference.usage.output_tokens",
     ]);
+  });
+
+  const usageCounters = [
+    ["gen_ai.client.inference.usage.input_tokens", "gen_ai.usage.input_tokens"],
+    ["gen_ai.client.inference.usage.output_tokens", "gen_ai.usage.output_tokens"],
+  ] as const;
+
+  it("derives the usage counters as monotonic sums of the chat span token counts", () => {
+    for (const [name, spanAttribute] of usageCounters) {
+      const counter = derived().find((m) => m.name === name);
+      expect(counter?.unit, name).toBe("{token}");
+      expect(counter?.histogram, name).toBeUndefined();
+      expect(counter?.sum, name).toEqual({
+        value: `Int(span.attributes["${spanAttribute}"])`,
+        monotonic: true,
+      });
+      expect(counter?.conditions, name).toHaveLength(1);
+      expect(counter?.conditions[0], name).toContain(
+        'span.attributes["gen_ai.operation.name"] == "chat"',
+      );
+    }
+  });
+
+  it("adds only strictly positive counts to the usage counters", () => {
+    for (const [name, spanAttribute] of usageCounters) {
+      const condition = derived().find((m) => m.name === name)?.conditions[0];
+      expect(condition, name).toContain(`span.attributes["${spanAttribute}"] != nil`);
+      expect(condition, name).toContain(`span.attributes["${spanAttribute}"] > 0`);
+    }
+  });
+
+  it("tags the usage counters with gen_ai.token.modality unknown and no error.type", () => {
+    for (const [name] of usageCounters) {
+      const attributes = derived().find((m) => m.name === name)?.attributes ?? [];
+      expect(
+        attributes.map((a) => a.key),
+        name,
+      ).toEqual([
+        "gen_ai.operation.name",
+        "gen_ai.provider.name",
+        "gen_ai.request.model",
+        "gen_ai.response.model",
+        "gen_ai.token.modality",
+      ]);
+      expect(attributes.find((a) => a.key === "gen_ai.token.modality")?.default_value).toBe(
+        "unknown",
+      );
+    }
+  });
+
+  it("keeps the token histograms recording a zero count", () => {
+    for (const name of [
+      "gen_ai.client.inference.operation.input_tokens",
+      "gen_ai.client.inference.operation.output_tokens",
+    ]) {
+      const histogram = derived().find((m) => m.name === name);
+      expect(histogram?.conditions[0], name).not.toContain("> 0");
+    }
   });
 
   it("derives the duration from Mastra chat spans only, since @ai-sdk/otel records its own", () => {

@@ -995,8 +995,19 @@ fi
 
 log_has "base14.agent.approval.wait.duration"  "Name: base14.agent.approval.wait.duration"
 log_has "base14.agent.approval.count"          "Name: base14.agent.approval.count"
+# The GenAI metrics are Agent Framework 1.29.0's, through Microsoft.Extensions.AI 11.1.0's
+# OpenTelemetryChatClient. semconv-genai v0.1.0 does not define these names; the example
+# lists them as the framework's and does not rewrite them.
 log_has "gen_ai.client.token.usage"            "Name: gen_ai.client.token.usage"
 log_has "gen_ai.client.operation.duration"     "Name: gen_ai.client.operation.duration"
+log_has "gen_ai.client.operation.time_to_first_chunk" "Name: gen_ai.client.operation.time_to_first_chunk"
+log_has "gen_ai.client.operation.time_per_output_chunk" "Name: gen_ai.client.operation.time_per_output_chunk"
+metric_point_tagged "a token usage point tagged gen_ai.token.type=input" \
+    "gen_ai.client.token.usage" "gen_ai.token.type: Str(input)"
+metric_point_tagged "a token usage point tagged gen_ai.token.type=output" \
+    "gen_ai.client.token.usage" "gen_ai.token.type: Str(output)"
+metric_point_tagged "an operation duration point tagged gen_ai.operation.name=chat" \
+    "gen_ai.client.operation.duration" "gen_ai.operation.name: Str(chat)"
 log_has "mcp.client.operation.duration"        "Name: mcp.client.operation.duration"
 log_has "mcp.server.operation.duration"        "Name: mcp.server.operation.duration"
 metric_point_tagged "a wait histogram point tagged outcome=approved" \

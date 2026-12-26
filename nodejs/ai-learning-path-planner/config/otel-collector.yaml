@@ -60,9 +60,12 @@ processors:
           - set(severity_text, "ERROR") where severity_number >= SEVERITY_NUMBER_ERROR
 
 # @ai-sdk/otel records gen_ai.client.inference.duration but no token metrics. This connector
-# derives the two token histograms from chat spans. Only chat spans count: invoke_agent spans
-# carry the same tokens summed, and counting both doubles them. Under PLANNER_FRAMEWORK=mastra
-# the Mastra bridge records no metrics, so the duration is derived from its chat spans only.
+# derives the two token histograms and the two token usage counters from chat spans. Only chat
+# spans count: invoke_agent spans carry the same tokens summed, and counting both doubles them.
+# The usage counters take only strictly positive counts, so their conditions skip a zero or
+# missing count, and they carry gen_ai.token.modality "unknown" since the spans report totals.
+# Under PLANNER_FRAMEWORK=mastra the Mastra bridge records no metrics, so the duration is
+# derived from its chat spans only.
 connectors:
   signal_to_metrics:
     spans:
@@ -105,6 +108,36 @@ connectors:
         histogram:
           buckets: [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304, 16777216, 67108864]
           value: Int(span.attributes["gen_ai.usage.output_tokens"])
+      - name: gen_ai.client.inference.usage.input_tokens
+        description: Input tokens used, including cached tokens, from chat spans.
+        unit: "{token}"
+        conditions:
+          - span.attributes["gen_ai.operation.name"] == "chat" and span.attributes["gen_ai.usage.input_tokens"] != nil and span.attributes["gen_ai.usage.input_tokens"] > 0
+        attributes:
+          - key: gen_ai.operation.name
+          - key: gen_ai.provider.name
+          - key: gen_ai.request.model
+          - key: gen_ai.response.model
+          - key: gen_ai.token.modality
+            default_value: unknown
+        sum:
+          value: Int(span.attributes["gen_ai.usage.input_tokens"])
+          monotonic: true
+      - name: gen_ai.client.inference.usage.output_tokens
+        description: Output tokens used, including reasoning tokens, from chat spans.
+        unit: "{token}"
+        conditions:
+          - span.attributes["gen_ai.operation.name"] == "chat" and span.attributes["gen_ai.usage.output_tokens"] != nil and span.attributes["gen_ai.usage.output_tokens"] > 0
+        attributes:
+          - key: gen_ai.operation.name
+          - key: gen_ai.provider.name
+          - key: gen_ai.request.model
+          - key: gen_ai.response.model
+          - key: gen_ai.token.modality
+            default_value: unknown
+        sum:
+          value: Int(span.attributes["gen_ai.usage.output_tokens"])
+          monotonic: true
 
 exporters:
   debug:

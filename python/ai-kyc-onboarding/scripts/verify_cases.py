@@ -213,6 +213,17 @@ REQUIRED_DATA_POINTS: tuple[RequiredDataPoint, ...] = (
 )
 
 
+# Pydantic AI 2.83.0 records gen_ai.client.token.usage, a histogram split by
+# gen_ai.token.type, for each model response that reports usage. semconv-genai v0.1.0 does
+# not define this name; the example lists it as Pydantic AI's and does not rewrite it.
+# Every approved case makes at least one model request that succeeds.
+TOKEN_TYPE = "gen_ai.token.type"
+LIBRARY_DATA_POINTS: tuple[RequiredDataPoint, ...] = (
+    RequiredDataPoint("gen_ai.client.token.usage", TOKEN_TYPE, "input", APPROVED),
+    RequiredDataPoint("gen_ai.client.token.usage", TOKEN_TYPE, "output", APPROVED),
+)
+
+
 @dataclass
 class Report:
     passed: int = 0
@@ -695,11 +706,16 @@ FAILURE_CHECKS = {
 
 
 def check_metrics(
-    report: Report, telemetry: Telemetry, scenarios: Collection[str] | None = None
+    report: Report,
+    telemetry: Telemetry,
+    scenarios: Collection[str] | None = None,
+    *,
+    required: tuple[RequiredDataPoint, ...] = REQUIRED_DATA_POINTS,
+    section: str = "Application metrics",
 ) -> None:
     """Checks the required data points, limited to `scenarios` when given."""
-    report.section("Application metrics")
-    for point in REQUIRED_DATA_POINTS:
+    report.section(section)
+    for point in required:
         label = f"{point.metric} {{{point.key}={point.value}}}"
         if scenarios is not None and not set(point.scenarios) & set(scenarios):
             report.lines.append(f"  SKIP {label} (no scenario in this run produces it)")
@@ -786,6 +802,13 @@ def verify(
         trace_ids[scenario["scenario"]] = check_case(report, telemetry, scenario)
     ran = {scenario["scenario"] for scenario in run["scenarios"]}
     check_metrics(report, telemetry, ran if allow_partial else None)
+    check_metrics(
+        report,
+        telemetry,
+        ran if allow_partial else None,
+        required=LIBRARY_DATA_POINTS,
+        section="Pydantic AI metrics",
+    )
     report.section("Cases")
     for scenario in run["scenarios"]:
         report.lines.append(

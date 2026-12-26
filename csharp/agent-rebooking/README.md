@@ -2,12 +2,12 @@
 
 > [Full Documentation](https://docs.base14.io/guides/ai-observability/agent-approval-gates/)
 
-A travel disruption agent on .NET 10 and Microsoft Agent Framework 1.23. A triage agent hands off
+A travel disruption agent on .NET 10 and Microsoft Agent Framework 1.29. A triage agent hands off
 to a rebooking agent, the rebooking tools come from an in-process MCP server, and a rebooking over
 a price limit waits for a human before it runs. One trace covers the handoff, the MCP client and
 server, the database work and the approval.
 
-**Stack**: .NET 10 · ASP.NET Core · Microsoft Agent Framework 1.23 · Model Context Protocol 2.2 ·
+**Stack**: .NET 10 · ASP.NET Core · Microsoft Agent Framework 1.29 · Model Context Protocol 2.5 ·
 PostgreSQL 18 · Ollama (local model) · OpenTelemetry · base14 Scout
 
 The model runs on a local Ollama. Telemetry goes to an OpenTelemetry Collector, which forwards it
@@ -86,7 +86,7 @@ app reaches it through `host.docker.internal:11434`.
    builder, and the tests call it too, so a source that stops being registered also stops being
    asserted on.
 2. Wrap each agent with `UseOpenTelemetry`. `Agents/AgentSetup.cs` builds both agents with
-   `.AsBuilder().UseOpenTelemetry(configure: ...).Build()`. At 1.23.0 the agent-level call also
+   `.AsBuilder().UseOpenTelemetry(configure: ...).Build()`. At 1.29.0 the agent-level call also
    activates chat-client telemetry under the same source, so `invoke_agent`, `chat` and
    `execute_tool` spans all come from that one call.
 3. Register `Experimental.ModelContextProtocol` before the MCP session opens. The MCP C# SDK checks
@@ -111,19 +111,19 @@ app reaches it through `host.docker.internal:11434`.
 | --- | --- | --- |
 | .NET SDK | 10.0.400 | `global.json` and `.tool-versions`. |
 | ASP.NET Core | 10.0 | Minimal APIs. |
-| `Microsoft.Agents.AI.Workflows` | 1.23.0 | Handoff builder. |
-| `Microsoft.Agents.AI.OpenAI` | 1.23.0 | OpenAI provider. |
-| `Microsoft.Agents.AI.Anthropic` | 1.23.0-preview.260928.1 | Prerelease, exact pin. |
-| `Microsoft.Extensions.AI` | 10.10.0 | `ApprovalRequiredAIFunction`, chat telemetry. |
-| `ModelContextProtocol` | 2.2.0 | Client, server and in-process transport. |
-| `OllamaSharp` | 5.5.0 | Default provider path. |
+| `Microsoft.Agents.AI.Workflows` | 1.29.0 | Handoff builder. |
+| `Microsoft.Agents.AI.OpenAI` | 1.29.0 | OpenAI provider. |
+| `Microsoft.Agents.AI.Anthropic` | 1.29.0 | Exact pin. |
+| `Microsoft.Extensions.AI` | 11.1.0 | `ApprovalRequiredAIFunction`, chat telemetry. |
+| `ModelContextProtocol` | 2.5.0 | Client, server and in-process transport. |
+| `OllamaSharp` | 5.5.6 | Default provider path. |
 | `Npgsql` | 10.0.3 | Tool storage. |
-| `OpenTelemetry.*` | 1.20.x | SDK, OTLP exporter, ASP.NET Core, HttpClient, Runtime. |
+| `OpenTelemetry.*` | 1.22.0 | SDK, OTLP exporter, ASP.NET Core, HttpClient, Runtime. |
 | PostgreSQL | `postgres:18` | Published on host port **5433**. |
 | OTel Collector contrib | 0.167.0 | oauth2client, otlp_http to Scout, debug to stdout. |
 | Ollama model | `qwen3.5:9b` | On the host, not in Compose. |
 
-**Verified**: 2026-09-16.
+**Verified**: 2026-12-25.
 
 Postgres is published on 5433 rather than 5432 to avoid colliding with a Homebrew Postgres. Inside
 Compose the app still connects on 5432.
@@ -313,7 +313,7 @@ body, so the function-invoking chat client never runs it. Read the handoff from 
 tool.
 
 **The injected handoff tool is named `handoff_to_1`**, a one-based counter over the source agent's
-targets. The framework's documentation says `handoff_to_<agent_id>`, which is not what 1.23.0 emits.
+targets. The framework's documentation says `handoff_to_<agent_id>`, which is not what 1.29.0 emits.
 It appears in `toolCalls` on `GET /runs/{runId}`.
 
 **There is no separate MCP client span for `tools/call`.** The C# SDK finds the outer `execute_tool`
@@ -421,7 +421,7 @@ deployment.environment.name: <SCOUT_ENVIRONMENT>
 environment: <SCOUT_ENVIRONMENT>
 telemetry.sdk.name: opentelemetry
 telemetry.sdk.language: dotnet
-telemetry.sdk.version: 1.19.1
+telemetry.sdk.version: 1.22.0
 ```
 
 Both `deployment.environment.name` and `environment` are set, by the app and again by the collector's
@@ -431,22 +431,32 @@ Both `deployment.environment.name` and `environment` are set, by the app and aga
 
 | Metric | Source |
 | --- | --- |
-| `gen_ai.client.operation.duration` | Agent framework. |
-| `gen_ai.client.token.usage` | Agent framework. |
-| `gen_ai.client.operation.time_to_first_chunk` | Agent framework, streaming. |
-| `gen_ai.client.operation.time_per_output_chunk` | Agent framework, streaming. |
+| `gen_ai.client.operation.duration` | Agent Framework 1.29.0 (`Microsoft.Extensions.AI` 11.1.0). |
+| `gen_ai.client.token.usage` | Agent Framework 1.29.0 (`Microsoft.Extensions.AI` 11.1.0). |
+| `gen_ai.client.operation.time_to_first_chunk` | Agent Framework 1.29.0, streaming. |
+| `gen_ai.client.operation.time_per_output_chunk` | Agent Framework 1.29.0, streaming. |
 | `mcp.client.operation.duration` | MCP SDK. |
 | `mcp.server.operation.duration` | MCP SDK. |
 | `base14.agent.approval.wait.duration` | This example. |
 | `base14.agent.approval.count` | This example. |
 | `base14.gen_ai.error.count` | This example, on a failed model call. |
-| `db.client.*`, `received-first-response` | Npgsql. |
+| `db.client.*` | Npgsql. |
 | `http.server.*`, `http.client.*`, `kestrel.*`, `aspnetcore.*` | ASP.NET Core and HttpClient. |
 | `dns.lookup.duration` | `System.Net.NameResolution`. |
 | `dotnet.*` | .NET runtime instrumentation. |
 
-There is no `gen_ai.execute_tool.duration` instrument at 1.23.0, so the MCP client duration is not
-double counted.
+The four `gen_ai.*` metrics come from `Microsoft.Extensions.AI`'s `OpenTelemetryChatClient`, which
+Agent Framework's `OpenTelemetryAgent` puts around each agent run and around the agent's chat client,
+on the `Experimental.Microsoft.Agents.AI` meter. Every data point carries `gen_ai.operation.name=chat`,
+including the ones recorded for the agent run. `gen_ai.client.token.usage` is a histogram split by
+`gen_ai.token.type` (`input`, `output`). semconv-genai v0.1.0 (2026-11-21, development
+stability) does not define these names; its replacements are `gen_ai.client.inference.duration`,
+the `gen_ai.client.inference.operation.*` token histograms, the `gen_ai.client.inference.usage.*`
+counters and `gen_ai.client.inference.time_to_first_chunk` and `time_per_output_chunk`. The example
+leaves the framework's metrics as they are and does not add a second set under the v0.1.0 names.
+
+There is no `gen_ai.execute_tool.duration` or `gen_ai.invoke_agent.*` instrument at 1.29.0, so the
+MCP client duration is not double counted.
 
 `base14.gen_ai.cost`, `base14.gen_ai.retry.count` and `base14.gen_ai.fallback.count` are emitted by
 `GatewayChatClient` on the non-streaming path only. The agent framework streams, so these three stay
@@ -460,22 +470,29 @@ traveller data, and a backend keeps whatever is exported.
 
 With it set to `true`, on a `BK-1001` run:
 
-| Span | `gen_ai.input.messages` | `gen_ai.output.messages` | `gen_ai.system_instructions` |
-| --- | --- | --- | --- |
-| `chat qwen3.5:9b` (all four) | yes | yes | yes |
-| `invoke_agent triage(triage)` | yes | yes | yes |
-| `invoke_agent rebooking(rebooking)` (both) | yes | yes | no |
-| `execute_tool {tool}` | no | no | no |
-| `tools/call {tool}` | no | no | no |
+| Span | `gen_ai.input.messages` | `gen_ai.output.messages` | `gen_ai.system_instructions` | `gen_ai.tool.call.arguments` | `gen_ai.tool.call.result` |
+| --- | --- | --- | --- | --- | --- |
+| `chat qwen3.5:9b` (all four) | yes | yes | yes | no | no |
+| `invoke_agent triage(triage)` | yes | yes | yes | no | no |
+| `invoke_agent rebooking(rebooking)` (both) | yes | yes | no | no | no |
+| `execute_tool {tool}` | no | no | no | yes | yes |
+| `tools/call {tool}` | no | no | no | no | no |
 
 The framework writes these as span attributes, not events, and the same messages appear twice: once
 on the agent span and once on the chat span below it. `gen_ai.system_instructions` is present on the
 triage agent span and absent from both rebooking agent spans. Why it differs by agent is untested.
+Each `execute_tool` span carries the tool's arguments and its MCP result as
+`gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
+
+Captured content is PII-scrubbed before export. `ContentScrubProcessor` in
+`AgentRebooking/Telemetry/` replaces emails, IPv4 addresses and phone numbers in every string inside
+`gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`,
+`gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` when the span ends.
 
 ### Workflow spans
 
 `Microsoft.Agents.AI.Workflows` is deliberately not registered. Its spans are gated behind
-`WorkflowBuilder.WithOpenTelemetry`, which the handoff builder does not expose at 1.23.0, so
+`WorkflowBuilder.WithOpenTelemetry`, which the handoff builder does not expose at 1.29.0, so
 registering the source would add a name that can never produce a span.
 
 ## Error matrix

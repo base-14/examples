@@ -13,6 +13,7 @@ from scripts.verify_cases import (
     DOCUMENTS_TO_RESEND,
     ERROR_TYPE,
     ESCALATION_REASON,
+    LIBRARY_DATA_POINTS,
     MISSING_DOCUMENTS,
     OUTCOME,
     PROMPT_VERSION,
@@ -576,6 +577,45 @@ class TestMetrics:
             "  FAIL base14.kyc.case.duration {base14.kyc.outcome=expired} (no data points)",
         ]
 
+    def test_pydantic_ai_token_usage_points_pass(self) -> None:
+        telemetry = Telemetry(
+            data_points=[
+                DataPoint(
+                    "gen_ai.client.token.usage",
+                    {"gen_ai.token.type": token_type, "gen_ai.operation.name": "chat"},
+                )
+                for token_type in ("input", "output")
+            ]
+        )
+        report = Report()
+
+        check_metrics(
+            report, telemetry, required=LIBRARY_DATA_POINTS, section="Pydantic AI metrics"
+        )
+
+        assert report.failed == 0
+        assert report.passed == 2
+        assert "=== Pydantic AI metrics ===" in report.lines
+
+    def test_a_missing_output_token_point_fails(self) -> None:
+        telemetry = Telemetry(
+            data_points=[DataPoint("gen_ai.client.token.usage", {"gen_ai.token.type": "input"})]
+        )
+        report = Report()
+
+        check_metrics(
+            report, telemetry, required=LIBRARY_DATA_POINTS, section="Pydantic AI metrics"
+        )
+
+        assert _failures(report) == [
+            "  FAIL gen_ai.client.token.usage {gen_ai.token.type=output} (no data points)"
+        ]
+
+    def test_every_library_data_point_names_a_scenario_that_produces_it(self) -> None:
+        for point in LIBRARY_DATA_POINTS:
+            assert point.scenarios
+            assert set(point.scenarios) <= set(ALL_SCENARIOS)
+
     def test_main_limits_metric_checks_only_with_allow_partial(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -593,6 +633,9 @@ class TestMetrics:
         risk = "base14.kyc.cases {base14.kyc.escalation_reason=risk}"
         assert f"FAIL {risk} (no data points)" in strict
         assert f"SKIP {risk} (no scenario in this run produces it)" in allowed
+        tokens = "gen_ai.client.token.usage {gen_ai.token.type=input}"
+        assert f"FAIL {tokens} (no data points)" in strict
+        assert f"SKIP {tokens} (no scenario in this run produces it)" in allowed
 
 
 SELF_METRICS = """\
