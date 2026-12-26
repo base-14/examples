@@ -30,9 +30,9 @@
   "dependencies": {
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.1",
-    "@fastify/jwt": "^10.2.9",
+    "@fastify/jwt": "^10.2.10",
     "@fastify/otel": "^1.0.3",
-    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/rate-limit": "^11.3.1",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/auto-instrumentations-node": "^0.85.0",
     "@opentelemetry/exporter-logs-otlp-http": "^0.303.0",
@@ -44,7 +44,7 @@
     "@opentelemetry/sdk-node": "^0.303.0",
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "bcrypt": "^6.0.0",
-    "bullmq": "^6.9.0",
+    "bullmq": "^6.9.2",
     "drizzle-orm": "^0.45.4",
     "fast-jwt": "^6.3.8",
     "fastify": "^5.12.10",
@@ -64,10 +64,10 @@
     "ajv-formats": "^3.0.1",
     "drizzle-kit": "^0.31.11",
     "eslint": "^10.17.0",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.76.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^5.1.2"
   },
   "overrides": {

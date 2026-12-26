@@ -24,9 +24,9 @@
     "docker:down": "docker compose down -v"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "4.0.125",
-    "@ai-sdk/google": "4.0.146",
-    "@ai-sdk/openai": "4.0.141",
+    "@ai-sdk/anthropic": "4.0.128",
+    "@ai-sdk/google": "4.0.149",
+    "@ai-sdk/openai": "4.0.144",
     "@ai-sdk/provider": "4.0.43",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/exporter-logs-otlp-http": "0.303.0",
@@ -36,15 +36,15 @@
     "@opentelemetry/sdk-logs": "3.2.0",
     "@opentelemetry/sdk-metrics": "3.2.0",
     "@opentelemetry/sdk-node": "0.303.0",
-    "ai": "7.1.15",
-    "hono": "4.13.27",
+    "ai": "7.1.20",
+    "hono": "4.13.28",
     "pdf-parse": "2.4.5",
     "pg": "8.23.1",
     "pgvector": "0.3.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "@opentelemetry/context-async-hooks": "3.2.0",
     "@opentelemetry/sdk-trace": "3.2.0",
     "@types/pg": "8.23.1",

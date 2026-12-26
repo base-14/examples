@@ -28,7 +28,7 @@
     "@opentelemetry/sdk-node": "0.303.0",
     "@opentelemetry/semantic-conventions": "1.45.0",
     "bcrypt": "6.0.0",
-    "bullmq": "6.9.0",
+    "bullmq": "6.9.2",
     "ioredis": "6.2.0",
     "jsonwebtoken": "9.0.3",
     "mongoose": "9.13.6",
