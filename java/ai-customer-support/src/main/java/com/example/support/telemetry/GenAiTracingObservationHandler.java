@@ -2,7 +2,6 @@ package com.example.support.telemetry;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Collectors;
 
 import io.micrometer.observation.Observation;
 import io.micrometer.tracing.Tracer;
@@ -17,7 +16,6 @@ import io.opentelemetry.api.trace.Span;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.observation.ChatModelObservationContext;
@@ -48,14 +46,11 @@ public class GenAiTracingObservationHandler extends DefaultTracingObservationHan
     private static final Logger log = LoggerFactory.getLogger(GenAiTracingObservationHandler.class);
     private static final AtomicBoolean unwrapWarned = new AtomicBoolean();
 
-    private static final int INPUT_MAX_CHARS = 1000;
-    private static final int SYSTEM_MAX_CHARS = 500;
-    private static final int OUTPUT_MAX_CHARS = 2000;
-
     private final Pricing pricing;
     private final Providers providers;
     private final ConversationScope conversations;
     private final PiiFilter piiFilter;
+    private final MessageContent messageContent;
     private final boolean captureContent;
     private final DoubleCounter costCounter;
 
@@ -73,6 +68,7 @@ public class GenAiTracingObservationHandler extends DefaultTracingObservationHan
         this.providers = providers;
         this.conversations = conversations;
         this.piiFilter = piiFilter;
+        this.messageContent = new MessageContent(piiFilter);
         this.captureContent = captureContent;
         this.costCounter = telemetry.meter()
             .counterBuilder(GenAi.COST_METRIC)
@@ -128,7 +124,7 @@ public class GenAiTracingObservationHandler extends DefaultTracingObservationHan
         } else if (captureContent && context instanceof ToolCallingObservationContext tool
             && tool.getToolCallResult() != null) {
             otel(getRequiredSpan(context)).setAttribute(GenAi.TOOL_CALL_RESULT,
-                truncate(piiFilter.scrub(tool.getToolCallResult()), OUTPUT_MAX_CHARS));
+                truncate(piiFilter.scrub(tool.getToolCallResult()), MessageContent.OUTPUT_MAX_CHARS));
         }
         super.onStop(context);
     }
@@ -141,7 +137,7 @@ public class GenAiTracingObservationHandler extends DefaultTracingObservationHan
             span.setAttribute(GenAi.ERROR_TYPE, error.getClass().getSimpleName());
         }
         if (captureContent && context instanceof ChatModelObservationContext chat) {
-            span.addEvent(GenAi.INFERENCE_DETAILS_EVENT, contentAttributes(chat, null));
+            span.addEvent(GenAi.INFERENCE_DETAILS_EVENT, detailsAttributes(chat, null, error));
         }
         super.onError(context);
     }
@@ -165,7 +161,7 @@ public class GenAiTracingObservationHandler extends DefaultTracingObservationHan
             }
             if (captureContent && tool.getToolCallArguments() != null) {
                 span.setAttribute(GenAi.TOOL_CALL_ARGUMENTS,
-                    truncate(piiFilter.scrub(tool.getToolCallArguments()), INPUT_MAX_CHARS));
+                    truncate(piiFilter.scrub(tool.getToolCallArguments()), MessageContent.INPUT_MAX_CHARS));
             }
         }
     }
@@ -204,7 +200,7 @@ public class GenAiTracingObservationHandler extends DefaultTracingObservationHan
             AttributeKey.stringKey(GenAi.REQUEST_MODEL), requestModel(context, model)));
 
         if (captureContent) {
-            span.addEvent(GenAi.INFERENCE_DETAILS_EVENT, contentAttributes(context, response));
+            span.addEvent(GenAi.INFERENCE_DETAILS_EVENT, detailsAttributes(context, response, null));
         }
     }
 
@@ -223,33 +219,31 @@ public class GenAiTracingObservationHandler extends DefaultTracingObservationHan
         return options != null && options.getModel() != null ? options.getModel() : "unknown";
     }
 
-    /** A null response is the failure path, where the call produced no output messages. */
-    private Attributes contentAttributes(ChatModelObservationContext context, ChatResponse response) {
-        List<Message> messages = context.getRequest().getInstructions();
-        String system = joinText(messages, true);
-        String input = joinText(messages, false);
-
+    /**
+     * The details event carries the call's identity and, on a failed call, error.type.
+     * A null response is the failure path, where the call produced no output messages.
+     */
+    private Attributes detailsAttributes(ChatModelObservationContext context, ChatResponse response, Throwable error) {
         AttributesBuilder attributes = Attributes.builder()
-            .put(GenAi.INPUT_MESSAGES, truncate(piiFilter.scrub(input), INPUT_MAX_CHARS));
-        if (response != null) {
-            String output = response.getResults().stream()
-                .map(generation -> generation.getOutput().getText())
-                .filter(text -> text != null && !text.isBlank())
-                .collect(Collectors.joining("\n"));
-            attributes.put(GenAi.OUTPUT_MESSAGES, truncate(piiFilter.scrub(output), OUTPUT_MAX_CHARS));
+            .put(GenAi.OPERATION_NAME, context.getOperationMetadata().operationType())
+            .put(GenAi.PROVIDER_NAME, context.getOperationMetadata().provider());
+        String model = requestModel(context, null);
+        if (model != null) {
+            attributes.put(GenAi.REQUEST_MODEL, model);
         }
-        if (!system.isBlank()) {
-            attributes.put(GenAi.SYSTEM_INSTRUCTIONS, truncate(piiFilter.scrub(system), SYSTEM_MAX_CHARS));
+        if (error != null) {
+            attributes.put(GenAi.ERROR_TYPE, error.getClass().getSimpleName());
+        }
+
+        List<Message> messages = context.getRequest().getInstructions();
+        messageContent.inputMessages(messages).ifPresent(value -> attributes.put(GenAi.INPUT_MESSAGES, value));
+        messageContent.systemInstructions(messages)
+            .ifPresent(value -> attributes.put(GenAi.SYSTEM_INSTRUCTIONS, value));
+        if (response != null) {
+            messageContent.outputMessages(response.getResults())
+                .ifPresent(value -> attributes.put(GenAi.OUTPUT_MESSAGES, value));
         }
         return attributes.build();
-    }
-
-    private static String joinText(List<Message> messages, boolean systemMessages) {
-        return messages.stream()
-            .filter(message -> (message.getMessageType() == MessageType.SYSTEM) == systemMessages)
-            .map(Message::getText)
-            .filter(text -> text != null && !text.isBlank())
-            .collect(Collectors.joining("\n"));
     }
 
     private static String truncate(String text, int max) {

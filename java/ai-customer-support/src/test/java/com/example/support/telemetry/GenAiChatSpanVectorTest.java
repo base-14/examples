@@ -1,6 +1,9 @@
 package com.example.support.telemetry;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -12,6 +15,8 @@ import io.micrometer.tracing.handler.DefaultTracingObservationHandler;
 import io.micrometer.tracing.otel.bridge.OtelCurrentTraceContext;
 import io.micrometer.tracing.otel.bridge.OtelTracer;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.KeyValue;
+import io.opentelemetry.api.common.Value;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.metrics.data.MetricData;
@@ -24,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
@@ -118,34 +124,133 @@ class GenAiChatSpanVectorTest {
     }
 
     @Test
-    void contentEventCarriesScrubbedMessagesWhenCaptureIsOn() {
+    void contentEventCarriesStructuredMessagesWhenCaptureIsOn() {
         runObservation(true);
 
         List<EventData> events = onlySpan().getEvents();
         assertEquals(1, events.size());
         EventData event = events.getFirst();
         assertEquals("gen_ai.client.inference.operation.details", event.getName());
-        assertEquals(VECTOR.get("input").get("prompt").asText(),
-            event.getAttributes().get(AttributeKey.stringKey("gen_ai.input.messages")));
-        assertEquals(VECTOR.get("input").get("system").asText(),
-            event.getAttributes().get(AttributeKey.stringKey("gen_ai.system_instructions")));
-        assertEquals(VECTOR.get("mock_response").get("content").asText(),
-            event.getAttributes().get(AttributeKey.stringKey("gen_ai.output.messages")));
+        assertCallIdentity(event);
+        assertNull(event.getAttributes().get(AttributeKey.stringKey("error.type")));
+
+        JsonNode input = VECTOR.get("input");
+        JsonNode mock = VECTOR.get("mock_response");
+        assertEquals(
+            List.of(Map.of("role", "user", "parts", List.of(textPart(input.get("prompt").asText())))),
+            structured(event, "gen_ai.input.messages"));
+        assertEquals(List.of(textPart(input.get("system").asText())),
+            structured(event, "gen_ai.system_instructions"));
+        assertEquals(
+            List.of(Map.of(
+                "role", "assistant",
+                "parts", List.of(textPart(mock.get("content").asText())),
+                "finish_reason", mock.get("finish_reason").asText())),
+            structured(event, "gen_ai.output.messages"));
     }
 
     @Test
-    void theContentEventOnAFailedCallCarriesInputsAndNoOutput() {
+    void theContentEventOnAFailedCallCarriesErrorTypeAndInputsAndNoOutput() {
         runObservation(registryWith(handler(true)), new RuntimeException("Service unavailable"));
 
         EventData event = onlySpan().getEvents().stream()
             .filter(candidate -> candidate.getName().equals("gen_ai.client.inference.operation.details"))
             .findFirst()
             .orElseThrow(() -> new AssertionError("no inference details event on the failed call"));
-        assertEquals(VECTOR.get("input").get("prompt").asText(),
-            event.getAttributes().get(AttributeKey.stringKey("gen_ai.input.messages")));
-        assertEquals(VECTOR.get("input").get("system").asText(),
-            event.getAttributes().get(AttributeKey.stringKey("gen_ai.system_instructions")));
-        assertNull(event.getAttributes().get(AttributeKey.stringKey("gen_ai.output.messages")));
+        assertCallIdentity(event);
+        assertEquals("RuntimeException", event.getAttributes().get(AttributeKey.stringKey("error.type")));
+        assertEquals(
+            List.of(Map.of("role", "user", "parts", List.of(textPart(VECTOR.get("input").get("prompt").asText())))),
+            structured(event, "gen_ai.input.messages"));
+        assertEquals(List.of(textPart(VECTOR.get("input").get("system").asText())),
+            structured(event, "gen_ai.system_instructions"));
+        assertNull(event.getAttributes().get(AttributeKey.valueKey("gen_ai.output.messages")));
+    }
+
+    @Test
+    void theFailedCallWithCaptureOffHasNoContent() {
+        runObservation(registryWith(handler(false)), new RuntimeException("Service unavailable"));
+
+        SpanData span = onlySpan();
+        assertTrue(span.getEvents().stream()
+            .noneMatch(event -> event.getName().equals("gen_ai.client.inference.operation.details")));
+        assertTrue(span.getAttributes().asMap().keySet().stream()
+            .noneMatch(key -> key.getKey().startsWith("gen_ai.input")
+                || key.getKey().startsWith("gen_ai.output")
+                || key.getKey().equals("gen_ai.system_instructions")));
+    }
+
+    @Test
+    void everyStringInNestedContentIsScrubbedAndCappedOnItsOwn() {
+        String email = "jane.doe@example.com";
+        String longText = "a".repeat(1500);
+        List<Message> messages = List.of(
+            new SystemMessage("Reach ops at " + email + " " + "s".repeat(800)),
+            new UserMessage("I am " + email + ". " + longText),
+            AssistantMessage.builder()
+                .content("")
+                .toolCalls(List.of(new AssistantMessage.ToolCall("call_1", "function", "getOrderStatus",
+                    "{\"email\": \"" + email + "\", \"notes\": [\"call 555-123-4567\", \"" + longText + "\"],"
+                        + " \"limit\": 5, \"urgent\": true}")))
+                .build(),
+            ToolResponseMessage.builder()
+                .responses(List.of(new ToolResponseMessage.ToolResponse("call_1", "getOrderStatus",
+                    "{\"order\": {\"ssn\": \"123-45-6789\", \"status\": \"shipped\"}}")))
+                .build());
+        AssistantMessage reply = AssistantMessage.builder()
+            .content("Mailed " + email + " " + "o".repeat(2500))
+            .toolCalls(List.of(new AssistantMessage.ToolCall("call_2", "function", "getProduct",
+                "{\"query\": \"" + email + "\"}")))
+            .build();
+        ChatResponse response = new ChatResponse(List.of(new Generation(reply,
+            ChatGenerationMetadata.builder().finishReason("tool_calls").build())));
+
+        runObservation(registryWith(handler(true)), messages, response, null);
+
+        EventData event = onlySpan().getEvents().getFirst();
+        Object input = structured(event, "gen_ai.input.messages");
+        Object system = structured(event, "gen_ai.system_instructions");
+        Object output = structured(event, "gen_ai.output.messages");
+
+        List<String> strings = new ArrayList<>();
+        collectStrings(List.of(input, system, output), strings);
+        assertTrue(strings.stream().noneMatch(text -> text.contains(email)), "no email survives: " + strings);
+        assertTrue(strings.stream().noneMatch(text -> text.contains("123-45-6789")), "no SSN survives");
+        assertTrue(strings.stream().noneMatch(text -> text.contains("555-123-4567")), "no phone survives");
+
+        List<?> inputMessages = (List<?>) input;
+        assertEquals(3, inputMessages.size(), "user, assistant and tool messages; system is separate");
+        Map<?, ?> user = (Map<?, ?>) inputMessages.get(0);
+        assertEquals("user", user.get("role"));
+        assertEquals(MessageContent.INPUT_MAX_CHARS, content(user).length());
+
+        Map<?, ?> toolCall = part((Map<?, ?>) inputMessages.get(1));
+        assertEquals("tool_call", toolCall.get("type"));
+        assertEquals("call_1", toolCall.get("id"));
+        assertEquals("getOrderStatus", toolCall.get("name"));
+        Map<?, ?> arguments = (Map<?, ?>) toolCall.get("arguments");
+        assertEquals("[REDACTED]", arguments.get("email"));
+        assertEquals(5L, arguments.get("limit"));
+        assertEquals(Boolean.TRUE, arguments.get("urgent"));
+        List<?> notes = (List<?>) arguments.get("notes");
+        assertEquals("call [REDACTED]", notes.get(0));
+        assertEquals(MessageContent.INPUT_MAX_CHARS, ((String) notes.get(1)).length());
+
+        Map<?, ?> toolMessage = (Map<?, ?>) inputMessages.get(2);
+        assertEquals("tool", toolMessage.get("role"));
+        Map<?, ?> toolResponse = part(toolMessage);
+        assertEquals("tool_call_response", toolResponse.get("type"));
+        assertEquals("call_1", toolResponse.get("id"));
+        assertEquals(Map.of("order", Map.of("ssn", "[REDACTED]", "status", "shipped")), toolResponse.get("response"));
+
+        String systemText = (String) ((Map<?, ?>) ((List<?>) system).getFirst()).get("content");
+        assertEquals(MessageContent.SYSTEM_MAX_CHARS, systemText.length());
+
+        Map<?, ?> assistant = (Map<?, ?>) ((List<?>) output).getFirst();
+        assertEquals("tool_calls", assistant.get("finish_reason"));
+        assertEquals(MessageContent.OUTPUT_MAX_CHARS, content(assistant).length());
+        Map<?, ?> outputCall = (Map<?, ?>) ((List<?>) assistant.get("parts")).get(1);
+        assertEquals(Map.of("query", "[REDACTED]"), outputCall.get("arguments"));
     }
 
     @Test
@@ -188,11 +293,15 @@ class GenAiChatSpanVectorTest {
 
     private void runObservation(ObservationRegistry registry, Throwable error) {
         JsonNode input = VECTOR.get("input");
-        JsonNode mock = VECTOR.get("mock_response");
-
         List<Message> messages = List.of(
             new SystemMessage(input.get("system").asText()),
             new UserMessage(input.get("prompt").asText()));
+        runObservation(registry, messages, chatResponse(VECTOR.get("mock_response")), error);
+    }
+
+    private void runObservation(ObservationRegistry registry, List<Message> messages, ChatResponse response,
+                                Throwable error) {
+        JsonNode input = VECTOR.get("input");
         Prompt prompt = new Prompt(messages, ChatOptions.builder()
             .model(input.get("model").asText())
             .temperature(input.get("temperature").asDouble())
@@ -211,7 +320,7 @@ class GenAiChatSpanVectorTest {
         if (error != null) {
             observation.error(error);
         } else {
-            context.setResponse(chatResponse(mock));
+            context.setResponse(response);
         }
         observation.stop();
     }
@@ -248,6 +357,61 @@ class GenAiChatSpanVectorTest {
             .model(mock.get("model").asText())
             .usage(new DefaultUsage(mock.get("input_tokens").asInt(), mock.get("output_tokens").asInt()))
             .build());
+    }
+
+    private static void assertCallIdentity(EventData event) {
+        JsonNode attrs = VECTOR.get("expected_span").get("attributes");
+        assertEquals(attrs.get("gen_ai.operation.name").asText(),
+            event.getAttributes().get(AttributeKey.stringKey("gen_ai.operation.name")));
+        assertEquals(attrs.get("gen_ai.provider.name").asText(),
+            event.getAttributes().get(AttributeKey.stringKey("gen_ai.provider.name")));
+        assertEquals(attrs.get("gen_ai.request.model").asText(),
+            event.getAttributes().get(AttributeKey.stringKey("gen_ai.request.model")));
+    }
+
+    private static Map<String, Object> textPart(String content) {
+        return Map.of("type", "text", "content", content);
+    }
+
+    private static Map<?, ?> part(Map<?, ?> message) {
+        return (Map<?, ?>) ((List<?>) message.get("parts")).getFirst();
+    }
+
+    private static String content(Map<?, ?> message) {
+        return (String) part(message).get("content");
+    }
+
+    /** The event attribute as plain maps, lists and scalars, so it compares with equals. */
+    private static Object structured(EventData event, String key) {
+        Value<?> value = event.getAttributes().get(AttributeKey.valueKey(key));
+        assertNotNull(value, key + " is a structured value on the event");
+        return plain(value);
+    }
+
+    private static Object plain(Value<?> value) {
+        return switch (value.getType()) {
+            case ARRAY -> ((List<?>) value.getValue()).stream().map(item -> plain((Value<?>) item)).toList();
+            case KEY_VALUE_LIST -> {
+                Map<String, Object> map = new LinkedHashMap<>();
+                for (Object entry : (List<?>) value.getValue()) {
+                    KeyValue keyValue = (KeyValue) entry;
+                    map.put(keyValue.getKey(), plain(keyValue.getValue()));
+                }
+                yield map;
+            }
+            case EMPTY -> "";
+            default -> value.getValue();
+        };
+    }
+
+    private static void collectStrings(Object node, List<String> strings) {
+        if (node instanceof String text) {
+            strings.add(text);
+        } else if (node instanceof List<?> list) {
+            list.forEach(item -> collectStrings(item, strings));
+        } else if (node instanceof Map<?, ?> map) {
+            map.values().forEach(item -> collectStrings(item, strings));
+        }
     }
 
     private SpanData onlySpan() {

@@ -79,10 +79,17 @@ impl Provider for OpenAIProvider {
             .map(|r| format!("{r:?}").to_lowercase())
             .unwrap_or_default();
 
-        let (input_tokens, output_tokens) = match &response.usage {
-            Some(usage) => (usage.prompt_tokens, usage.completion_tokens),
-            None => (0, 0),
-        };
+        let usage = response.usage.as_ref();
+        let input_tokens = usage.map_or(0, |u| u.prompt_tokens);
+        let output_tokens = usage.map_or(0, |u| u.completion_tokens);
+        let cache_read_input_tokens = usage
+            .and_then(|u| u.prompt_tokens_details.as_ref())
+            .and_then(|d| d.cached_tokens)
+            .unwrap_or(0);
+        let reasoning_output_tokens = usage
+            .and_then(|u| u.completion_tokens_details.as_ref())
+            .and_then(|d| d.reasoning_tokens)
+            .unwrap_or(0);
 
         Ok(GenerateResponse {
             content,
@@ -93,6 +100,8 @@ impl Provider for OpenAIProvider {
             cost_usd: 0.0,
             finish_reason,
             provider: String::new(),
+            cache_read_input_tokens,
+            reasoning_output_tokens,
         })
     }
 }

@@ -9,7 +9,7 @@ Java 25, Spring Boot 4.1.2, Spring AI 2.0.2, WebFlux, pgvector, OTel Java agent 
 ## How to instrument Spring AI with OpenTelemetry
 
 1. Add the `openai`, `anthropic` and `ollama` model starters and
-   `spring-ai-starter-vector-store-pgvector` from `spring-ai-bom` 2.0.1, together with
+   `spring-ai-starter-vector-store-pgvector` from `spring-ai-bom` 2.0.2, together with
    `spring-boot-starter-actuator`, `micrometer-tracing-bridge-otel` and `opentelemetry-api`,
    to `build.gradle`. The app ships no OTLP exporter and no OpenTelemetry SDK of its own.
 2. Run under the OpenTelemetry Java agent. The `Dockerfile` downloads `opentelemetry-javaagent.jar`
@@ -28,8 +28,10 @@ replaces the default observation conventions so they emit `gen_ai.provider.name`
 deprecated `gen_ai.system`, and adds a tracing observation handler that sets the attributes
 Micrometer cannot type: `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` as integers,
 `gen_ai.response.finish_reasons` as a string array, and `base14.gen_ai.cost_usd` as a double. On
-top of that it adds `retrieval kb_articles` for pgvector search, evaluation events for the PII
-filter and the escalation check, and `base14.support.*` metrics. The full guide is
+top of that it records the GenAI inference and retrieval metrics from the
+[gateway contract](../../_shared/llm-gateway-contract.yaml) (semconv-genai v0.1.0, 2026-11-21,
+development stability), and adds `retrieval kb_articles` for pgvector search, evaluation events for
+the PII filter and the escalation check, and `base14.support.*` metrics. The full guide is
 [Spring AI OpenTelemetry Instrumentation](https://docs.base14.io/guides/ai-observability/spring-ai-llm-observability/).
 
 ## Architecture
@@ -63,13 +65,14 @@ flowchart TD
 ```
 
 - **classify** sorts the message into `QUERY`, `ACTION`, `COMPLAINT` or `ESCALATE` with a
-  confidence score and extracted entities such as order IDs.
+  confidence score and extracted entities such as order IDs. The entities are PII-scrubbed
+  before they are recorded on the span as `base14.support.entities`.
 - **retrieve** embeds the message and pulls the five closest knowledge-base articles.
 - **generate** builds a prompt from the intent, the articles and the conversation history.
   The model then calls tools to look up orders, start a return or search the catalogue.
   Each tool call gets an `execute_tool` span.
-- **PII scrub** redacts emails, SSNs, card numbers and phone numbers from the reply
-  before it is stored or returned.
+- **PII scrub** redacts emails, IPv4 addresses, SSNs, card numbers and phone numbers from
+  the reply before it is stored or returned.
 - **route** escalates to a human when the customer asks for one, a complaint is
   classified with confidence below 0.6, any intent is below 0.5, or the conversation
   passes five turns. The decision is recorded as a `gen_ai.evaluation.result` event.
@@ -152,17 +155,33 @@ Every message produces a trace with:
 
 | Metric | Source | Instrument |
 | --- | --- | --- |
-| `gen_ai.client.token.usage` | Spring AI | Counter |
 | `gen_ai.client.inference.duration` | This app | Histogram |
+| `gen_ai.client.inference.operation.input_tokens` | This app | Histogram |
+| `gen_ai.client.inference.operation.output_tokens` | This app | Histogram |
+| `gen_ai.client.inference.usage.input_tokens` | This app | Counter |
+| `gen_ai.client.inference.usage.output_tokens` | This app | Counter |
+| `gen_ai.retrieval.duration` | This app | Histogram |
 | `base14.gen_ai.cost` | This app | Counter |
 | `base14.gen_ai.retry.count` | This app | Counter |
 | `base14.gen_ai.fallback.count` | This app | Counter |
 | `base14.gen_ai.error.count` | This app | Counter |
+| `gen_ai.client.token.usage` | Spring AI 2.0.2 | Counter |
+| `gen_ai.client.operation` | Spring AI 2.0.2 | Timer (histogram) |
 
-Spring AI records token usage as the older `gen_ai.client.token.usage` counter rather than
-the `gen_ai.client.inference.operation.input_tokens` and `output_tokens` histograms the GenAI
-conventions now describe. The framework instrument is kept, because adding a second one would
-count the same tokens twice.
+`LlmService` records the inference metrics once per model call, tool rounds included. A failed call
+records its duration and a 0 on both token histograms, with `error.type` set to the exception's
+class name. The usage counters take only positive counts, carry `gen_ai.token.modality=unknown`
+and no `error.type`, so a failed call or a zero count adds no data point. `ContextRetriever`
+records `gen_ai.retrieval.duration` for each pgvector search, with `error.type` when it fails.
+
+The last two rows come from Spring AI's chat and embedding observations, through the Micrometer
+bridge. `gen_ai.client.token.usage` is Spring AI's token count, split by `gen_ai.token.type`.
+semconv-genai v0.1.0 does not define this name; its replacements are the histograms and counters
+above. The app
+keeps Spring AI's instrument as it is rather than rewriting it, so token counts appear under both
+the Spring AI name and the app's own names. `gen_ai.client.operation` is Spring AI's observation
+timer, with the `.max` and `.active` series Micrometer adds. Embedding calls and tool calls have
+no app-written GenAI metric; their telemetry is Spring AI's.
 
 Domain metrics: `base14.support.conversation.turns`, `base14.support.conversation.duration`,
 `base14.support.escalation.count`, `base14.support.tool_calls` and `base14.support.rag.similarity`.
@@ -170,17 +189,27 @@ Domain metrics: `base14.support.conversation.turns`, `base14.support.conversatio
 Events: `gen_ai.evaluation.result` for the PII scan and the escalation check,
 `tool_execution_failed` when a tool returns an error, `rag_retrieval_degraded` when retrieval
 fails and the conversation continues, `tool_loop_limit_reached` when the tool loop stops at its
-round limit, and `provider_fallback` when the primary provider is exhausted. Prompt and
-completion text appears only in
-`gen_ai.client.inference.operation.details`, and only when content capture is on. The same
-setting adds `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` to each
-`execute_tool` span. Both are PII-scrubbed and truncated like the message content.
+round limit, and `provider_fallback` when the primary provider is exhausted.
+
+Prompt and completion text appears only in the `gen_ai.client.inference.operation.details` event
+on each chat span, and only when content capture is on. The event carries
+`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` and, on a failed call,
+`error.type`. `gen_ai.input.messages`, `gen_ai.output.messages` and `gen_ai.system_instructions`
+are structured values in the semconv message shape: a list of messages with a role and parts, where
+a part is text, a tool call with its arguments, or a tool call response. Tool arguments and
+responses that are JSON keep their structure. Every string in the structure is PII-scrubbed and
+then cut to its own limit: 1000 characters for input, 2000 for output and 500 for system
+instructions. A failed call has no `gen_ai.output.messages`. The same setting adds
+`gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` to each `execute_tool` span, scrubbed
+and cut the same way.
 
 ### Three layers of OTel
 
 1. **Java agent** (zero-code): HTTP server spans, JDBC and R2DBC database spans, Spring framework spans.
-2. **Spring AI observations** (Micrometer): chat, embedding and tool-call spans, and token usage.
-3. **Hand-written** (OTel API): pipeline stage spans, retrieval, evaluation events and domain metrics.
+2. **Spring AI observations** (Micrometer): chat, embedding and tool-call spans, and Spring AI's
+   `gen_ai.client.token.usage` and `gen_ai.client.operation` metrics.
+3. **Hand-written** (OTel API): pipeline stage spans, retrieval, the inference details event, the
+   GenAI inference and retrieval metrics, evaluation events and domain metrics.
 
 ### Verify telemetry
 

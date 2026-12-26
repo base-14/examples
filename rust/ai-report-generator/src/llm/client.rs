@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use opentelemetry::trace::Status;
 use opentelemetry::{Array, KeyValue, StringValue, Value};
+use serde_json::json;
 use tracing::{Instrument, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
@@ -12,7 +13,8 @@ use super::provider::{endpoint, semconv_name};
 use super::{GenerateRequest, GenerateResponse, Provider};
 use crate::telemetry::metrics::{
     GEN_AI_COST, GEN_AI_ERROR_COUNT, GEN_AI_FALLBACK_COUNT, GEN_AI_INFERENCE_DURATION,
-    GEN_AI_INPUT_TOKENS, GEN_AI_OUTPUT_TOKENS, GEN_AI_RETRY_COUNT,
+    GEN_AI_INPUT_TOKENS, GEN_AI_OUTPUT_TOKENS, GEN_AI_RETRY_COUNT, GEN_AI_USAGE_CACHE_READ_TOKENS,
+    GEN_AI_USAGE_INPUT_TOKENS, GEN_AI_USAGE_OUTPUT_TOKENS, GEN_AI_USAGE_REASONING_TOKENS,
 };
 
 const MAX_ATTEMPTS: u32 = 3;
@@ -120,11 +122,12 @@ impl LlmClient {
                 span.record("gen_ai.usage.output_tokens", i64::from(resp.output_tokens));
                 span.record("base14.gen_ai.cost_usd", resp.cost_usd);
 
-                self.emit_content_event(&span, req, Some(&resp));
+                self.emit_details_event(&span, &operation_attrs, req, Some(&resp), None);
 
                 GEN_AI_INPUT_TOKENS.record(u64::from(resp.input_tokens), &operation_attrs);
                 GEN_AI_OUTPUT_TOKENS.record(u64::from(resp.output_tokens), &operation_attrs);
                 GEN_AI_INFERENCE_DURATION.record(duration, &operation_attrs);
+                record_usage(&operation_attrs, &resp);
                 GEN_AI_COST.add(resp.cost_usd, &operation_attrs);
 
                 Ok(resp)
@@ -142,7 +145,7 @@ impl LlmClient {
                 span.record("error.type", error_type);
                 span.set_status(Status::error(err.to_string()));
 
-                self.emit_content_event(&span, req, None);
+                self.emit_details_event(&span, &operation_attrs, req, None, Some(error_type));
 
                 let error_attrs =
                     with_attr(&operation_attrs, KeyValue::new("error.type", error_type));
@@ -227,37 +230,84 @@ impl LlmClient {
         GEN_AI_FALLBACK_COUNT.add(1, &attrs);
     }
 
-    fn emit_content_event(
+    /// Records the gen_ai.client.inference.operation.details event. Span event
+    /// attributes take only simple values in opentelemetry 0.33, so each
+    /// structured content value is serialized to a JSON string after every text
+    /// value in it is scrubbed and capped. Nothing is recorded when content
+    /// capture is off.
+    fn emit_details_event(
         &self,
         span: &Span,
+        operation_attrs: &[KeyValue; 3],
         req: &GenerateRequest,
         resp: Option<&GenerateResponse>,
+        error_type: Option<&'static str>,
     ) {
         if !self.capture_content {
             return;
         }
 
-        let mut attrs = vec![KeyValue::new(
-            "gen_ai.input.messages",
-            truncate(&scrub(&req.prompt), PROMPT_MAX_CHARS),
-        )];
+        let mut attrs = operation_attrs.to_vec();
+        if let Some(error_type) = error_type {
+            attrs.push(KeyValue::new("error.type", error_type));
+        }
 
-        let system_instructions = truncate(&scrub(&req.system), SYSTEM_MAX_CHARS);
-        if !system_instructions.is_empty() {
+        let input = json!([{
+            "role": "user",
+            "parts": [text_part(&req.prompt, PROMPT_MAX_CHARS)],
+        }]);
+        attrs.push(KeyValue::new("gen_ai.input.messages", input.to_string()));
+
+        if !req.system.is_empty() {
+            let system = json!([text_part(&req.system, SYSTEM_MAX_CHARS)]);
             attrs.push(KeyValue::new(
                 "gen_ai.system_instructions",
-                system_instructions,
+                system.to_string(),
             ));
         }
 
         if let Some(resp) = resp {
+            let mut message = json!({
+                "role": "assistant",
+                "parts": [text_part(&resp.content, COMPLETION_MAX_CHARS)],
+            });
+            if !resp.finish_reason.is_empty() {
+                message["finish_reason"] = json!(resp.finish_reason);
+            }
             attrs.push(KeyValue::new(
                 "gen_ai.output.messages",
-                truncate(&scrub(&resp.content), COMPLETION_MAX_CHARS),
+                json!([message]).to_string(),
             ));
         }
 
         span.add_event("gen_ai.client.inference.operation.details", attrs);
+    }
+}
+
+fn text_part(text: &str, max_chars: usize) -> serde_json::Value {
+    json!({"type": "text", "content": truncate(&scrub(text), max_chars)})
+}
+
+/// Adds the reported token counts to the usage counters. Only strictly
+/// positive counts are added. Providers report totals without a per-modality
+/// breakdown, so gen_ai.token.modality is "unknown". The reasoning counter
+/// carries no modality.
+fn record_usage(operation_attrs: &[KeyValue; 3], resp: &GenerateResponse) {
+    let with_modality = with_attr(
+        operation_attrs,
+        KeyValue::new("gen_ai.token.modality", "unknown"),
+    );
+    if resp.input_tokens > 0 {
+        GEN_AI_USAGE_INPUT_TOKENS.add(u64::from(resp.input_tokens), &with_modality);
+    }
+    if resp.output_tokens > 0 {
+        GEN_AI_USAGE_OUTPUT_TOKENS.add(u64::from(resp.output_tokens), &with_modality);
+    }
+    if resp.cache_read_input_tokens > 0 {
+        GEN_AI_USAGE_CACHE_READ_TOKENS.add(u64::from(resp.cache_read_input_tokens), &with_modality);
+    }
+    if resp.reasoning_output_tokens > 0 {
+        GEN_AI_USAGE_REASONING_TOKENS.add(u64::from(resp.reasoning_output_tokens), operation_attrs);
     }
 }
 

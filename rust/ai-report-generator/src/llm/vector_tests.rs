@@ -21,6 +21,9 @@ const CHAT_COMPLETION: &str = include_str!("../../../../_shared/test-vectors/cha
 const CHAT_WITH_RETRY: &str = include_str!("../../../../_shared/test-vectors/chat-with-retry.json");
 const CHAT_WITH_FALLBACK: &str =
     include_str!("../../../../_shared/test-vectors/chat-with-fallback.json");
+const CHAT_FAILED: &str = include_str!("../../../../_shared/test-vectors/chat-failed.json");
+const CHAT_ZERO_OUTPUT_TOKENS: &str =
+    include_str!("../../../../_shared/test-vectors/chat-zero-output-tokens.json");
 
 const OLLAMA_BASE_URL: &str = "http://localhost:11434";
 
@@ -132,6 +135,8 @@ fn response_from(mock: &Json) -> GenerateResponse {
             .unwrap_or_default()
             .to_string(),
         provider: String::new(),
+        cache_read_input_tokens: 0,
+        reasoning_output_tokens: 0,
     }
 }
 
@@ -344,6 +349,77 @@ fn histogram_bounds(metrics: &[ResourceMetrics], name: &str) -> Vec<f64> {
         .unwrap_or_else(|| panic!("no histogram named {name}"))
 }
 
+/// Every data point of a u64 counter, as its attributes and value.
+fn counter_points(metrics: &[ResourceMetrics], name: &str) -> Vec<(Vec<KeyValue>, u64)> {
+    let mut points = Vec::new();
+    for resource in metrics {
+        for scope in resource.scope_metrics() {
+            for metric in scope.metrics().filter(|metric| metric.name() == name) {
+                let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
+                    panic!("{name} is not a u64 counter");
+                };
+                assert!(sum.is_monotonic(), "{name} is monotonic");
+                for point in sum.data_points() {
+                    points.push((point.attributes().cloned().collect(), point.value()));
+                }
+            }
+        }
+    }
+    points
+}
+
+/// Checks that each usage counter holds exactly the data points the vector
+/// lists in expected_usage_counters, with no zero value and no error.type.
+fn assert_usage_counters(metrics: &[ResourceMetrics], vector: &Json) {
+    let counters = vector["expected_usage_counters"]
+        .as_array()
+        .expect("the vector lists expected_usage_counters");
+    assert!(!counters.is_empty());
+
+    for counter in counters {
+        let name = counter["name"].as_str().unwrap();
+        let records = counter["records"].as_array().unwrap();
+        let points = counter_points(metrics, name);
+        assert_eq!(points.len(), records.len(), "{name} data points");
+
+        for record in records {
+            let expected: Vec<(String, String)> = record["attrs"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_string()))
+                .collect();
+            let expected: Vec<(&str, &str)> = expected
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let point = points
+                .iter()
+                .find(|(attrs, _)| matches_attrs(attrs.iter(), &expected))
+                .unwrap_or_else(|| panic!("{name} has no data point with {expected:?}"));
+            assert_eq!(
+                point.1,
+                record["value"].as_u64().unwrap(),
+                "{name} value for {expected:?}"
+            );
+        }
+
+        for (attrs, value) in &points {
+            assert!(*value > 0, "{name} takes only positive contributions");
+            assert!(
+                !attrs.iter().any(|kv| kv.key.as_str() == "error.type"),
+                "{name} carries no error.type"
+            );
+        }
+    }
+}
+
+fn details_content(span: &SpanData, key: &str) -> Json {
+    let value = event_attribute(span, "gen_ai.client.inference.operation.details", key);
+    serde_json::from_str(value.as_str().as_ref())
+        .unwrap_or_else(|err| panic!("{key} is not valid JSON: {err}"))
+}
+
 fn is_error(status: &Status) -> bool {
     matches!(status, Status::Error { .. })
 }
@@ -459,6 +535,8 @@ async fn chat_completion_vector_records_span_attributes_and_metrics() {
         metric_total(&metrics, "base14.gen_ai.error.count", &[]),
         0.0
     );
+
+    assert_usage_counters(&metrics, &vector);
 }
 
 #[tokio::test(start_paused = true)]
@@ -498,17 +576,92 @@ async fn chat_completion_vector_emits_the_inference_event_when_capture_is_on() {
 
     assert_eq!(event_names(span), vec![expected_event]);
     assert_eq!(
-        event_attribute(span, expected_event, "gen_ai.input.messages").as_str(),
-        input["prompt"].as_str().unwrap()
+        event_attribute(span, expected_event, "gen_ai.operation.name").as_str(),
+        "chat"
     );
     assert_eq!(
-        event_attribute(span, expected_event, "gen_ai.system_instructions").as_str(),
-        input["system"].as_str().unwrap()
+        event_attribute(span, expected_event, "gen_ai.provider.name").as_str(),
+        input["provider"].as_str().unwrap()
     );
     assert_eq!(
-        event_attribute(span, expected_event, "gen_ai.output.messages").as_str(),
-        mock["content"].as_str().unwrap()
+        event_attribute(span, expected_event, "gen_ai.request.model").as_str(),
+        input["model"].as_str().unwrap()
     );
+    assert_eq!(
+        details_content(span, "gen_ai.input.messages"),
+        serde_json::json!([{
+            "role": "user",
+            "parts": [{"type": "text", "content": input["prompt"]}],
+        }])
+    );
+    assert_eq!(
+        details_content(span, "gen_ai.system_instructions"),
+        serde_json::json!([{"type": "text", "content": input["system"]}])
+    );
+    assert_eq!(
+        details_content(span, "gen_ai.output.messages"),
+        serde_json::json!([{
+            "role": "assistant",
+            "parts": [{"type": "text", "content": mock["content"]}],
+            "finish_reason": mock["finish_reason"],
+        }])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn details_event_scrubs_and_caps_each_text_value() {
+    let recording = Recording::start();
+
+    let response = response_from(&serde_json::json!({
+        "content": format!("Reach ops@example.com {}", "b".repeat(2500)),
+        "model": "gpt-4.1-mini",
+        "input_tokens": 10,
+        "output_tokens": 4,
+        "finish_reason": "stop",
+    }));
+
+    let client = LlmClient {
+        primary: scripted("openai", vec![Ok(response)]),
+        fallback: None,
+        primary_provider: "openai".to_string(),
+        fallback_provider: "openai".to_string(),
+        fallback_model: "gpt-4.1-mini".to_string(),
+        ollama_base_url: OLLAMA_BASE_URL.to_string(),
+        capture_content: true,
+    };
+
+    client
+        .generate(&request(
+            "gpt-4.1-mini",
+            &format!("card 4111 1111 1111 1111 {}", "a".repeat(1500)),
+            &"s".repeat(800),
+            0.2,
+            256,
+        ))
+        .await
+        .unwrap();
+
+    let spans = recording.spans();
+    let span = find_span(&spans, "chat gpt-4.1-mini");
+    let text = |key: &str, path: &[&str]| -> String {
+        let mut value = details_content(span, key);
+        for step in path {
+            value = match step.parse::<usize>() {
+                Ok(index) => value[index].take(),
+                Err(_) => value[*step].take(),
+            };
+        }
+        value.as_str().unwrap().to_string()
+    };
+
+    let input = text("gen_ai.input.messages", &["0", "parts", "0", "content"]);
+    assert!(input.starts_with("card [CARD] "));
+    assert_eq!(input.chars().count(), 1000);
+    let output = text("gen_ai.output.messages", &["0", "parts", "0", "content"]);
+    assert!(output.starts_with("Reach [EMAIL] "));
+    assert_eq!(output.chars().count(), 2000);
+    let system = text("gen_ai.system_instructions", &["0", "content"]);
+    assert_eq!(system.chars().count(), 500);
 }
 
 #[tokio::test(start_paused = true)]
@@ -604,6 +757,8 @@ async fn chat_with_retry_vector_keeps_the_retry_inside_one_span() {
         assert_eq!(metric_count(&metrics, name, &[]), 1);
         assert_eq!(metric_total(&metrics, name, &[]), expected_records(name));
     }
+
+    assert_usage_counters(&metrics, &vector);
 }
 
 #[tokio::test(start_paused = true)]
@@ -804,5 +959,252 @@ async fn chat_with_fallback_vector_switches_provider_without_failing_the_parent(
             "base14.gen_ai.cost",
             &[("gen_ai.request.model", fallback_model)]
         ) > 0.0
+    );
+
+    assert_usage_counters(&metrics, &vector);
+}
+
+#[tokio::test(start_paused = true)]
+async fn chat_failed_vector_records_histograms_with_error_type_and_no_usage() {
+    let vector: Json = serde_json::from_str(CHAT_FAILED).unwrap();
+    let setup = &vector["setup"];
+    let provider = setup["provider"].as_str().unwrap();
+    let model = setup["model"].as_str().unwrap();
+    let expected_span = &vector["expected_span"];
+    assert!(vector["expected_error"]["raised"].as_bool().unwrap());
+    assert!(setup["fallback_provider"].is_null());
+
+    let recording = Recording::start();
+
+    let client = LlmClient {
+        primary: scripted(
+            "anthropic",
+            vec![
+                Err("Service unavailable".to_string()),
+                Err("Service unavailable".to_string()),
+                Err("Service unavailable".to_string()),
+            ],
+        ),
+        fallback: None,
+        primary_provider: provider.to_string(),
+        fallback_provider: "openai".to_string(),
+        fallback_model: "gpt-4.1-mini".to_string(),
+        ollama_base_url: OLLAMA_BASE_URL.to_string(),
+        capture_content: true,
+    };
+
+    let result = client
+        .generate(&request(model, "Hello", "You are helpful.", 0.7, 1024))
+        .await;
+    assert!(result.is_err());
+
+    // The vector names the Python exception class; this client records an error code.
+    let error_type = "server_error";
+
+    let spans = recording.spans();
+    let span = find_span(&spans, expected_span["name"].as_str().unwrap());
+    assert!(is_error(&span.status));
+    let mut attributes = expected_span["attributes"].clone();
+    attributes["error.type"] = Json::from(error_type);
+    assert_attributes(span, &attributes);
+
+    let details = expected_span["events"][0]["name"].as_str().unwrap();
+    assert_eq!(event_names(span), vec!["exception", details]);
+    assert_eq!(
+        event_attribute(span, details, "error.type").as_str(),
+        error_type
+    );
+    assert!(details_content(span, "gen_ai.input.messages").is_array());
+    assert!(
+        !span
+            .events
+            .iter()
+            .filter(|event| event.name == details)
+            .flat_map(|event| event.attributes.iter())
+            .any(|kv| kv.key.as_str() == "gen_ai.output.messages"),
+        "a failed call has no output messages"
+    );
+
+    let metrics = recording.metrics();
+    for expected in vector["expected_metrics"].as_array().unwrap() {
+        let name = expected["name"].as_str().unwrap();
+        let Some(every) = expected.get("every_record") else {
+            continue;
+        };
+        let mut attrs: Vec<(&str, &str)> = every["attrs"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.as_str() != "error.type")
+            .map(|(key, value)| (key.as_str(), value.as_str().unwrap()))
+            .collect();
+        attrs.push(("error.type", error_type));
+
+        let total = metric_count(&metrics, name, &[]);
+        assert!(total > 0, "{name} is recorded for the failed call");
+        assert_eq!(
+            metric_count(&metrics, name, &attrs),
+            total,
+            "every {name} record carries the vector attributes and error.type"
+        );
+        match every.get("value") {
+            Some(value) => assert_eq!(
+                metric_total(&metrics, name, &attrs),
+                value.as_f64().unwrap()
+            ),
+            None => assert!(metric_total(&metrics, name, &attrs) > 0.0),
+        }
+    }
+
+    let expected_value = |name: &str| -> f64 {
+        vector["expected_metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|metric| metric["name"] == name)
+            .unwrap()["value"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(
+        metric_total(&metrics, "base14.gen_ai.retry.count", &[]),
+        expected_value("base14.gen_ai.retry.count")
+    );
+    assert_eq!(
+        metric_total(
+            &metrics,
+            "base14.gen_ai.error.count",
+            &[
+                ("gen_ai.provider.name", provider),
+                ("error.type", error_type)
+            ]
+        ),
+        expected_value("base14.gen_ai.error.count")
+    );
+    for not_expected in vector["not_expected"].as_array().unwrap() {
+        let name = not_expected["metric"].as_str().unwrap();
+        assert_eq!(
+            metric_total(&metrics, name, &[]),
+            0.0,
+            "{name} is not recorded"
+        );
+    }
+
+    assert_usage_counters(&metrics, &vector);
+}
+
+#[tokio::test(start_paused = true)]
+async fn chat_zero_output_tokens_vector_adds_no_output_counter_point() {
+    let vector: Json = serde_json::from_str(CHAT_ZERO_OUTPUT_TOKENS).unwrap();
+    let input = &vector["input"];
+    let mock = &vector["mock_response"];
+    let expected = &vector["expected_span"];
+
+    let recording = Recording::start();
+
+    let client = LlmClient {
+        primary: scripted("anthropic", vec![Ok(response_from(mock))]),
+        fallback: None,
+        primary_provider: input["provider"].as_str().unwrap().to_string(),
+        fallback_provider: "openai".to_string(),
+        fallback_model: "gpt-4.1-mini".to_string(),
+        ollama_base_url: OLLAMA_BASE_URL.to_string(),
+        capture_content: false,
+    };
+
+    client
+        .generate(&request(
+            input["model"].as_str().unwrap(),
+            input["prompt"].as_str().unwrap(),
+            input["system"].as_str().unwrap(),
+            input["temperature"].as_f64().unwrap(),
+            input["max_tokens"].as_u64().unwrap() as u32,
+        ))
+        .await
+        .unwrap();
+
+    let spans = recording.spans();
+    let span = find_span(&spans, expected["name"].as_str().unwrap());
+    assert!(!is_error(&span.status));
+    assert_attributes(span, &expected["attributes"]);
+    assert!(event_names(span).is_empty());
+
+    let metrics = recording.metrics();
+    for metric in vector["expected_metrics"].as_array().unwrap() {
+        let name = metric["name"].as_str().unwrap();
+        let Some(records) = metric["records"].as_array() else {
+            continue;
+        };
+        for record in records {
+            let attrs: Vec<(&str, &str)> = record["attrs"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str().unwrap()))
+                .collect();
+            assert_eq!(metric_count(&metrics, name, &attrs), 1, "{name}");
+            assert_eq!(
+                metric_total(&metrics, name, &attrs),
+                record["value"].as_f64().unwrap(),
+                "{name}"
+            );
+        }
+    }
+
+    assert_usage_counters(&metrics, &vector);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reported_cache_and_reasoning_tokens_reach_their_counters() {
+    let recording = Recording::start();
+
+    let mut response = response_from(&serde_json::json!({
+        "content": "ok",
+        "model": "gpt-4.1-mini",
+        "input_tokens": 120,
+        "output_tokens": 45,
+        "finish_reason": "stop",
+    }));
+    response.cache_read_input_tokens = 64;
+    response.reasoning_output_tokens = 20;
+
+    let client = LlmClient {
+        primary: scripted("openai", vec![Ok(response)]),
+        fallback: None,
+        primary_provider: "openai".to_string(),
+        fallback_provider: "openai".to_string(),
+        fallback_model: "gpt-4.1-mini".to_string(),
+        ollama_base_url: OLLAMA_BASE_URL.to_string(),
+        capture_content: false,
+    };
+    client
+        .generate(&request("gpt-4.1-mini", "Hello", "", 0.2, 256))
+        .await
+        .unwrap();
+
+    let metrics = recording.metrics();
+    let cache_read = counter_points(
+        &metrics,
+        "gen_ai.client.inference.usage.cache_read.input_tokens",
+    );
+    assert_eq!(cache_read.len(), 1);
+    assert_eq!(cache_read[0].1, 64);
+    assert!(matches_attrs(
+        cache_read[0].0.iter(),
+        &[("gen_ai.token.modality", "unknown")]
+    ));
+
+    let reasoning = counter_points(
+        &metrics,
+        "gen_ai.client.inference.usage.reasoning.output_tokens",
+    );
+    assert_eq!(reasoning.len(), 1);
+    assert_eq!(reasoning[0].1, 20);
+    assert!(
+        !reasoning[0]
+            .0
+            .iter()
+            .any(|kv| kv.key.as_str() == "gen_ai.token.modality"),
+        "the reasoning counter carries no modality"
     );
 }

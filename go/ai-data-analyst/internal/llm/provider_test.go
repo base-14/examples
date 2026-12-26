@@ -1,6 +1,9 @@
 package llm
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"ai-data-analyst/internal/config"
@@ -70,4 +73,41 @@ func TestNewProviderBuildsEveryConfiguredProvider(t *testing.T) {
 
 	_, err := NewProvider("nosuchprovider", cfg)
 	assert.Error(t, err)
+}
+
+func TestOpenAIProviderReadsUsageDetails(t *testing.T) {
+	tests := []struct {
+		name          string
+		usage         string
+		cacheRead     int
+		reasoningUsed int
+	}{
+		{
+			name:          "details reported",
+			usage:         `{"prompt_tokens": 120, "completion_tokens": 45, "prompt_tokens_details": {"cached_tokens": 64}, "completion_tokens_details": {"reasoning_tokens": 20}}`,
+			cacheRead:     64,
+			reasoningUsed: 20,
+		},
+		{
+			name:  "details absent",
+			usage: `{"prompt_tokens": 120, "completion_tokens": 45}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id": "chatcmpl_1", "model": "qwen3.5:9B", "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}], "usage": ` + tt.usage + `}`))
+			}))
+			t.Cleanup(server.Close)
+
+			resp, err := NewOllamaProvider(server.URL).Generate(context.Background(), GenerateRequest{Model: "qwen3.5:9B", Prompt: "hi"})
+			require.NoError(t, err)
+			assert.Equal(t, 120, resp.InputTokens)
+			assert.Equal(t, 45, resp.OutputTokens)
+			assert.Equal(t, tt.cacheRead, resp.CacheReadInputTokens)
+			assert.Equal(t, tt.reasoningUsed, resp.ReasoningOutputTokens)
+		})
+	}
 }

@@ -3,8 +3,8 @@
  *
  * Names follow `_shared/llm-gateway-contract.yaml`: the semconv metrics keep
  * their `gen_ai.` names, the four application metrics sit under `base14.`.
- * Inference calls record the token and inference duration histograms; non-inference
- * operations such as embeddings record `gen_ai.client.operation.duration`.
+ * Inference calls record the token histograms, the inference duration and the usage
+ * counters. Embeddings and retrieval record their own duration metrics.
  */
 import { metrics } from "@opentelemetry/api";
 
@@ -21,7 +21,8 @@ const DURATION_BUCKETS = [
 export const inputTokensHistogram = meter.createHistogram(
   "gen_ai.client.inference.operation.input_tokens",
   {
-    description: "Input tokens per inference call",
+    description:
+      "Input tokens per inference call; 0 when no response was received or it had no usage",
     unit: "{token}",
     advice: { explicitBucketBoundaries: TOKEN_BUCKETS },
   },
@@ -30,7 +31,8 @@ export const inputTokensHistogram = meter.createHistogram(
 export const outputTokensHistogram = meter.createHistogram(
   "gen_ai.client.inference.operation.output_tokens",
   {
-    description: "Output tokens per inference call",
+    description:
+      "Output tokens per inference call; 0 when no response was received or it had no usage",
     unit: "{token}",
     advice: { explicitBucketBoundaries: TOKEN_BUCKETS },
   },
@@ -39,14 +41,69 @@ export const outputTokensHistogram = meter.createHistogram(
 export const inferenceDurationHistogram = meter.createHistogram(
   "gen_ai.client.inference.duration",
   {
-    description: "Wall-clock duration of an inference call",
+    description: "End-to-end duration of an inference call",
     unit: "s",
     advice: { explicitBucketBoundaries: DURATION_BUCKETS },
   },
 );
 
-export const opDurationHistogram = meter.createHistogram("gen_ai.client.operation.duration", {
-  description: "Wall-clock duration of a non-inference GenAI operation",
+export const usageInputTokensCounter = meter.createCounter(
+  "gen_ai.client.inference.usage.input_tokens",
+  { description: "Input tokens used, including cached tokens", unit: "{token}" },
+);
+
+export const usageOutputTokensCounter = meter.createCounter(
+  "gen_ai.client.inference.usage.output_tokens",
+  { description: "Output tokens used, including reasoning tokens", unit: "{token}" },
+);
+
+export const usageCacheReadTokensCounter = meter.createCounter(
+  "gen_ai.client.inference.usage.cache_read.input_tokens",
+  {
+    description:
+      "Input tokens served from a provider-managed cache, a subset of usage.input_tokens",
+    unit: "{token}",
+  },
+);
+
+export const usageCacheWriteTokensCounter = meter.createCounter(
+  "gen_ai.client.inference.usage.cache_write.input_tokens",
+  {
+    description: "Input tokens written to a provider-managed cache, a subset of usage.input_tokens",
+    unit: "{token}",
+  },
+);
+
+export const usageReasoningTokensCounter = meter.createCounter(
+  "gen_ai.client.inference.usage.reasoning.output_tokens",
+  {
+    description:
+      "Output tokens used for reasoning, a subset of usage.output_tokens; no modality attribute",
+    unit: "{token}",
+  },
+);
+
+export const embeddingsDurationHistogram = meter.createHistogram(
+  "gen_ai.client.embeddings.duration",
+  {
+    description: "End-to-end duration of an embeddings call",
+    unit: "s",
+    advice: { explicitBucketBoundaries: DURATION_BUCKETS },
+  },
+);
+
+export const embeddingsInputTokensHistogram = meter.createHistogram(
+  "gen_ai.client.embeddings.operation.input_tokens",
+  {
+    description:
+      "Input tokens per embeddings call; 0 when no response was received or it had no usage",
+    unit: "{token}",
+    advice: { explicitBucketBoundaries: TOKEN_BUCKETS },
+  },
+);
+
+export const retrievalDurationHistogram = meter.createHistogram("gen_ai.retrieval.duration", {
+  description: "Duration of a retrieval operation, from query to returned documents",
   unit: "s",
   advice: { explicitBucketBoundaries: DURATION_BUCKETS },
 });

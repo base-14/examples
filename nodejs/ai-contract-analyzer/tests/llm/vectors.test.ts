@@ -16,7 +16,10 @@ import {
   metricCount,
   metricTotal,
   resetTelemetry,
+  type SumMetric,
   shutdownTelemetry,
+  startWindow,
+  windowSums,
 } from "../telemetry.ts";
 import {
   ANTHROPIC_TARGET,
@@ -65,6 +68,47 @@ async function metricSnapshot(
   };
 }
 
+const USAGE_COUNTERS = [
+  "gen_ai.client.inference.usage.input_tokens",
+  "gen_ai.client.inference.usage.output_tokens",
+];
+
+/**
+ * The vector's expected_usage_counters list the complete set of data points
+ * a call leaves on each counter: an empty list means no data point.
+ * Call `startWindow()` before the call under test.
+ */
+async function assertUsageCounters(
+  // biome-ignore lint/suspicious/noExplicitAny: vector counters are free-form JSON
+  expectedCounters: any[],
+): Promise<void> {
+  const sums = await windowSums();
+  expect(expectedCounters.map((c) => c.name).sort()).toEqual([...USAGE_COUNTERS].sort());
+  for (const counter of expectedCounters) {
+    const metric: SumMetric = sums.get(counter.name) ?? {
+      unit: "",
+      monotonic: true,
+      points: [],
+    };
+    expect(metric.points, counter.name).toHaveLength(counter.records.length);
+    for (const point of metric.points) {
+      expect(point.value).toBeGreaterThan(0);
+      expect(point.attrs["error.type"]).toBeUndefined();
+    }
+    for (const record of counter.records) {
+      const match = metric.points.find((point) =>
+        Object.entries(record.attrs).every(([key, value]) => point.attrs[key] === value),
+      );
+      expect(match, `${counter.name} ${JSON.stringify(record.attrs)}`).toBeDefined();
+      expect(match?.value).toBe(record.value);
+    }
+    if (counter.records.length > 0) {
+      expect(metric.unit).toBe("{token}");
+      expect(metric.monotonic).toBe(true);
+    }
+  }
+}
+
 beforeEach(() => {
   resetTelemetry();
   delete process.env[CAPTURE_ENV];
@@ -84,6 +128,7 @@ describe("_shared/test-vectors/chat-completion.json", () => {
     const model = anthropicModel(request.model, async () => generateResult(mock));
     const modelAttrs = { "gen_ai.request.model": request.model };
     const before = await metricSnapshot(modelAttrs, vector.not_expected);
+    await startWindow();
 
     await model.doGenerate(
       generateParams(request.prompt, request.system, {
@@ -113,9 +158,10 @@ describe("_shared/test-vectors/chat-completion.json", () => {
     expect(after.durationCount - before.durationCount).toBe(1);
     expect(after.cost - before.cost).toBeCloseTo(expected.attributes["base14.gen_ai.cost_usd"], 8);
     expect(after.absent).toEqual(before.absent);
+    await assertUsageCounters(vector.expected_usage_counters);
   });
 
-  it("emits the inference event when content capture is on", async () => {
+  it("emits the details event with structured JSON content when capture is on", async () => {
     process.env[CAPTURE_ENV] = "true";
     const model = anthropicModel(request.model, async () => generateResult(mock));
 
@@ -125,9 +171,23 @@ describe("_shared/test-vectors/chat-completion.json", () => {
     expect(span.events.map((e) => e.name)).toEqual([expected.events[0].name]);
 
     const attributes = span.events[0]?.attributes ?? {};
-    expect(attributes["gen_ai.input.messages"]).toBe(request.prompt);
-    expect(attributes["gen_ai.system_instructions"]).toBe(request.system);
-    expect(attributes["gen_ai.output.messages"]).toBe(mock.content);
+    expect(attributes["gen_ai.operation.name"]).toBe("chat");
+    expect(attributes["gen_ai.provider.name"]).toBe(request.provider);
+    expect(attributes["gen_ai.request.model"]).toBe(request.model);
+    expect(attributes["error.type"]).toBeUndefined();
+    expect(JSON.parse(attributes["gen_ai.input.messages"] as string)).toEqual([
+      { role: "user", parts: [{ type: "text", content: request.prompt }] },
+    ]);
+    expect(JSON.parse(attributes["gen_ai.system_instructions"] as string)).toEqual([
+      { type: "text", content: request.system },
+    ]);
+    expect(JSON.parse(attributes["gen_ai.output.messages"] as string)).toEqual([
+      {
+        role: "assistant",
+        parts: [{ type: "text", content: mock.content }],
+        finish_reason: mock.finish_reason,
+      },
+    ]);
   });
 });
 
@@ -144,6 +204,7 @@ describe("_shared/test-vectors/chat-with-retry.json", () => {
   it("keeps the span OK and counts one retry", async () => {
     const retriesBefore = await metricTotal("base14.gen_ai.retry.count", retryMetric.attrs);
     const absentBefore = await absentTotals(vector.not_expected);
+    await startWindow();
 
     vi.useFakeTimers();
     const doGenerate = vi
@@ -167,6 +228,7 @@ describe("_shared/test-vectors/chat-with-retry.json", () => {
       (await metricTotal("base14.gen_ai.retry.count", retryMetric.attrs)) - retriesBefore,
     ).toBe(retryMetric.value);
     expect(await absentTotals(vector.not_expected)).toEqual(absentBefore);
+    await assertUsageCounters(vector.expected_usage_counters);
   });
 });
 
@@ -204,6 +266,7 @@ describe("_shared/test-vectors/chat-with-fallback.json", () => {
       "gen_ai.client.inference.duration",
       primaryFailedAttrs,
     );
+    await startWindow();
 
     vi.useFakeTimers();
     const primaryDoGenerate = vi.fn().mockRejectedValue(new Exception("Service unavailable"));
@@ -288,5 +351,133 @@ describe("_shared/test-vectors/chat-with-fallback.json", () => {
       (await metricCount("gen_ai.client.inference.duration", primaryFailedAttrs)) -
         primaryDurationCountBefore,
     ).toBe(1);
+    await assertUsageCounters(vector.expected_usage_counters);
+  });
+});
+
+describe("_shared/test-vectors/chat-failed.json", () => {
+  const vector = loadVector("chat-failed.json");
+  const setup = vector.setup;
+  const expected = vector.expected_span;
+  const metricsByName = Object.fromEntries(
+    // biome-ignore lint/suspicious/noExplicitAny: vector metrics are free-form JSON
+    vector.expected_metrics.map((m: any) => [m.name, m]),
+  );
+  const HISTOGRAMS = [
+    "gen_ai.client.inference.duration",
+    "gen_ai.client.inference.operation.input_tokens",
+    "gen_ai.client.inference.operation.output_tokens",
+  ];
+
+  it("raises, records the histograms with error.type and adds nothing to the counters", async () => {
+    process.env[CAPTURE_ENV] = "true";
+    const modelAttrs = { "gen_ai.request.model": setup.model };
+    const histogramsBefore = await Promise.all(
+      HISTOGRAMS.map(async (name) => ({
+        count: await metricCount(name, metricsByName[name].every_record.attrs),
+        sum: await metricTotal(name, metricsByName[name].every_record.attrs),
+        all: await metricCount(name, modelAttrs),
+      })),
+    );
+    const retriesBefore = await metricTotal("base14.gen_ai.retry.count", {});
+    const errorMetric = metricsByName["base14.gen_ai.error.count"];
+    const errorsBefore = await metricTotal("base14.gen_ai.error.count", errorMetric.attrs);
+    const absentBefore = await absentTotals(vector.not_expected);
+    await startWindow();
+
+    vi.useFakeTimers();
+    const doGenerate = vi.fn().mockRejectedValue(new Exception("Service unavailable"));
+    const model = anthropicModel(setup.model, doGenerate);
+
+    const promise = model.doGenerate(generateParams("Hello", "You are helpful."));
+    const rejects = expect(promise).rejects.toThrow("Service unavailable");
+    await vi.runAllTimersAsync();
+    await rejects;
+    vi.useRealTimers();
+
+    expect(doGenerate).toHaveBeenCalledTimes(3);
+
+    const span = findSpan(expected.name);
+    expect(span.status.code).toBe(SpanStatusCode.ERROR);
+    for (const [key, value] of Object.entries(expected.attributes)) {
+      expect(span.attributes[key]).toEqual(value);
+    }
+
+    for (const [index, name] of HISTOGRAMS.entries()) {
+      const { attrs, value } = metricsByName[name].every_record;
+      const before = histogramsBefore[index] as { count: number; sum: number; all: number };
+      const added = (await metricCount(name, attrs)) - before.count;
+      expect(added, name).toBe(1);
+      expect((await metricCount(name, modelAttrs)) - before.all, name).toBe(added);
+      if (value !== undefined) {
+        expect((await metricTotal(name, attrs)) - before.sum).toBe(value);
+      } else {
+        expect((await metricTotal(name, attrs)) - before.sum).toBeGreaterThan(0);
+      }
+    }
+
+    expect((await metricTotal("base14.gen_ai.retry.count", {})) - retriesBefore).toBe(
+      metricsByName["base14.gen_ai.retry.count"].value,
+    );
+    expect((await metricTotal("base14.gen_ai.error.count", errorMetric.attrs)) - errorsBefore).toBe(
+      errorMetric.value,
+    );
+    expect(await absentTotals(vector.not_expected)).toEqual(absentBefore);
+    await assertUsageCounters(vector.expected_usage_counters);
+
+    const details = span.events.filter((e) => e.name === expected.events[0].name);
+    expect(details).toHaveLength(1);
+    const attributes = details[0]?.attributes ?? {};
+    expect(attributes["error.type"]).toBe(vector.expected_error["error.type"]);
+    expect(JSON.parse(attributes["gen_ai.input.messages"] as string)).toEqual([
+      { role: "user", parts: [{ type: "text", content: "Hello" }] },
+    ]);
+    expect(attributes["gen_ai.output.messages"]).toBeUndefined();
+  });
+});
+
+describe("_shared/test-vectors/chat-zero-output-tokens.json", () => {
+  const vector = loadVector("chat-zero-output-tokens.json");
+  const request = vector.input;
+  const mock: MockResponse = vector.mock_response;
+  const expected = vector.expected_span;
+
+  it("records 0 on the output histogram and no output counter point", async () => {
+    const model = anthropicModel(request.model, async () => generateResult(mock));
+    const modelAttrs = { "gen_ai.request.model": request.model };
+    const before = await metricSnapshot(modelAttrs, vector.not_expected);
+    const outputCountBefore = await metricCount(
+      "gen_ai.client.inference.operation.output_tokens",
+      modelAttrs,
+    );
+    await startWindow();
+
+    await model.doGenerate(
+      generateParams(request.prompt, request.system, {
+        temperature: request.temperature,
+        maxOutputTokens: request.max_tokens,
+      }),
+    );
+
+    const span = findSpan(expected.name);
+    expect(span.status.code).not.toBe(SpanStatusCode.ERROR);
+    for (const [key, value] of Object.entries(expected.attributes)) {
+      if (key === "base14.gen_ai.cost_usd") {
+        expect(span.attributes[key]).toBeCloseTo(value as number, 8);
+      } else {
+        expect(span.attributes[key]).toEqual(value);
+      }
+    }
+
+    const after = await metricSnapshot(modelAttrs, vector.not_expected);
+    expect(after.inputTokens - before.inputTokens).toBe(mock.input_tokens);
+    expect(after.outputTokens - before.outputTokens).toBe(0);
+    expect(
+      (await metricCount("gen_ai.client.inference.operation.output_tokens", modelAttrs)) -
+        outputCountBefore,
+    ).toBe(1);
+    expect(after.durationCount - before.durationCount).toBe(1);
+    expect(after.absent).toEqual(before.absent);
+    await assertUsageCounters(vector.expected_usage_counters);
   });
 });

@@ -12,6 +12,8 @@ import {
   metricTotal,
   resetTelemetry,
   shutdownTelemetry,
+  startWindow,
+  windowSums,
 } from "../telemetry.ts";
 import {
   ANTHROPIC_TARGET,
@@ -32,6 +34,33 @@ const RESPONSE: MockResponse = {
 };
 
 const CAPTURE_ENV = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT";
+const DETAILS_EVENT = "gen_ai.client.inference.operation.details";
+
+function detailsAttribute(spanName: string, key: string): unknown {
+  const event = findSpan(spanName).events.find((e) => e.name === DETAILS_EVENT);
+  const value = event?.attributes?.[key];
+  return value === undefined ? undefined : JSON.parse(value as string);
+}
+
+function withUsage(
+  // biome-ignore lint/suspicious/noExplicitAny: the stub result is free-form
+  result: any,
+  usage: {
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    reasoning?: number;
+  },
+) {
+  return {
+    ...result,
+    usage: {
+      inputTokens: { total: usage.input, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite },
+      outputTokens: { total: usage.output, reasoning: usage.reasoning },
+    },
+  };
+}
 
 beforeEach(() => {
   resetTelemetry();
@@ -91,7 +120,7 @@ describe("withSemconv", () => {
     expect(findSpan("chat claude-sonnet-4").events).toEqual([]);
   });
 
-  it("emits one scrubbed inference event when capture is on", async () => {
+  it("emits one scrubbed details event when capture is on", async () => {
     process.env[CAPTURE_ENV] = "true";
     const model = withSemconv(
       stubModel("claude-sonnet-4", async () =>
@@ -102,11 +131,157 @@ describe("withSemconv", () => {
 
     await model.doGenerate(generateParams("Email owner@example.com", "Be brief."));
 
-    const events = findSpan("chat claude-sonnet-4").events;
-    expect(events.map((e) => e.name)).toEqual(["gen_ai.client.inference.operation.details"]);
-    expect(events[0]?.attributes?.["gen_ai.input.messages"]).toBe("Email [EMAIL]");
-    expect(events[0]?.attributes?.["gen_ai.output.messages"]).toBe("Reach me at [EMAIL]");
-    expect(events[0]?.attributes?.["gen_ai.system_instructions"]).toBe("Be brief.");
+    const span = "chat claude-sonnet-4";
+    expect(findSpan(span).events.map((e) => e.name)).toEqual([DETAILS_EVENT]);
+    expect(detailsAttribute(span, "gen_ai.input.messages")).toEqual([
+      { role: "user", parts: [{ type: "text", content: "Email [EMAIL]" }] },
+    ]);
+    expect(detailsAttribute(span, "gen_ai.output.messages")).toEqual([
+      {
+        role: "assistant",
+        parts: [{ type: "text", content: "Reach me at [EMAIL]" }],
+        finish_reason: "end_turn",
+      },
+    ]);
+    expect(detailsAttribute(span, "gen_ai.system_instructions")).toEqual([
+      { type: "text", content: "Be brief." },
+    ]);
+  });
+
+  it("scrubs every string in tool calls and tool responses", async () => {
+    process.env[CAPTURE_ENV] = "true";
+    const model = withSemconv(
+      stubModel("claude-sonnet-4", async () => ({
+        ...generateResult(RESPONSE),
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "call_1",
+            toolName: "notify",
+            input: JSON.stringify({ to: ["legal@example.com"], note: { phone: "555-123-4567" } }),
+          },
+        ],
+        finishReason: { unified: "tool-calls", raw: "tool_use" },
+      })),
+      ANTHROPIC_TARGET,
+    );
+
+    await model.doGenerate({
+      prompt: [
+        { role: "user", content: [{ type: "text", text: "Find the signatory" }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Looking it up" },
+            {
+              type: "tool-call",
+              toolCallId: "call_0",
+              toolName: "lookup",
+              input: { party: "Acme", contact: { email: "owner@example.com" } },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "call_0",
+              toolName: "lookup",
+              output: { type: "json", value: { signatory: "Jo", emails: ["jo@example.com"] } },
+            },
+          ],
+        },
+      ],
+      // biome-ignore lint/suspicious/noExplicitAny: the stub only needs the prompt
+    } as any);
+
+    const span = "chat claude-sonnet-4";
+    expect(detailsAttribute(span, "gen_ai.input.messages")).toEqual([
+      { role: "user", parts: [{ type: "text", content: "Find the signatory" }] },
+      {
+        role: "assistant",
+        parts: [
+          { type: "text", content: "Looking it up" },
+          {
+            type: "tool_call",
+            id: "call_0",
+            name: "lookup",
+            arguments: { party: "Acme", contact: { email: "[EMAIL]" } },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        parts: [
+          {
+            type: "tool_call_response",
+            id: "call_0",
+            response: { signatory: "Jo", emails: ["[EMAIL]"] },
+          },
+        ],
+      },
+    ]);
+    expect(detailsAttribute(span, "gen_ai.output.messages")).toEqual([
+      {
+        role: "assistant",
+        parts: [
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "notify",
+            arguments: { to: ["[EMAIL]"], note: { phone: "[PHONE]" } },
+          },
+        ],
+        finish_reason: "tool-calls",
+      },
+    ]);
+    expect(detailsAttribute(span, "gen_ai.system_instructions")).toBeUndefined();
+  });
+
+  it("caps each text value, not the serialized content", async () => {
+    process.env[CAPTURE_ENV] = "true";
+    const model = withSemconv(
+      stubModel("claude-sonnet-4", async () =>
+        generateResult({ ...RESPONSE, content: "o".repeat(2_500) }),
+      ),
+      ANTHROPIC_TARGET,
+    );
+
+    await model.doGenerate({
+      prompt: [
+        { role: "system", content: "s".repeat(600) },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "a".repeat(1_200) },
+            { type: "text", text: "b".repeat(1_200) },
+          ],
+        },
+      ],
+      // biome-ignore lint/suspicious/noExplicitAny: the stub only needs the prompt
+    } as any);
+
+    const span = "chat claude-sonnet-4";
+    expect(detailsAttribute(span, "gen_ai.input.messages")).toEqual([
+      {
+        role: "user",
+        parts: [
+          { type: "text", content: "a".repeat(1_000) },
+          { type: "text", content: "b".repeat(1_000) },
+        ],
+      },
+    ]);
+    expect(detailsAttribute(span, "gen_ai.system_instructions")).toEqual([
+      { type: "text", content: "s".repeat(500) },
+    ]);
+    expect(detailsAttribute(span, "gen_ai.output.messages")).toEqual([
+      {
+        role: "assistant",
+        parts: [{ type: "text", content: "o".repeat(2_000) }],
+        finish_reason: "end_turn",
+      },
+    ]);
   });
 
   it("omits system instructions when there is no system prompt", async () => {
@@ -118,11 +293,11 @@ describe("withSemconv", () => {
 
     await model.doGenerate(generateParams("Hello"));
 
-    const event = findSpan("chat claude-sonnet-4").events[0];
-    expect(event?.attributes?.["gen_ai.system_instructions"]).toBeUndefined();
+    expect(detailsAttribute("chat claude-sonnet-4", "gen_ai.system_instructions")).toBeUndefined();
   });
 
   it("retries three times in total and then fails the span", async () => {
+    await startWindow();
     vi.useFakeTimers();
     const doGenerate = vi.fn().mockRejectedValue(new Error("permanent failure"));
     const model = withSemconv(stubModel("claude-sonnet-4", doGenerate), ANTHROPIC_TARGET);
@@ -159,6 +334,90 @@ describe("withSemconv", () => {
     expect(await metricTotal("gen_ai.client.inference.operation.output_tokens", failedAttrs)).toBe(
       0,
     );
+    const counters = [...(await windowSums()).keys()].filter((name) =>
+      name.startsWith("gen_ai.client.inference.usage."),
+    );
+    expect(counters).toEqual([]);
+  });
+
+  it("adds positive counts to the usage counters with modality unknown", async () => {
+    const model = withSemconv(
+      stubModel("claude-opus-4", async () =>
+        withUsage(generateResult(RESPONSE), {
+          input: 120,
+          output: 40,
+          cacheRead: 80,
+          cacheWrite: 30,
+          reasoning: 15,
+        }),
+      ),
+      ANTHROPIC_TARGET,
+    );
+    await startWindow();
+
+    await model.doGenerate(generateParams("Hello"));
+
+    const attrs = {
+      "gen_ai.operation.name": "chat",
+      "gen_ai.provider.name": "anthropic",
+      "gen_ai.request.model": "claude-opus-4",
+    };
+    const withModality = { ...attrs, "gen_ai.token.modality": "unknown" };
+    const sums = await windowSums();
+    const expected: Array<[string, number, Record<string, string>]> = [
+      ["gen_ai.client.inference.usage.input_tokens", 120, withModality],
+      ["gen_ai.client.inference.usage.output_tokens", 40, withModality],
+      ["gen_ai.client.inference.usage.cache_read.input_tokens", 80, withModality],
+      ["gen_ai.client.inference.usage.cache_write.input_tokens", 30, withModality],
+      ["gen_ai.client.inference.usage.reasoning.output_tokens", 15, attrs],
+    ];
+    for (const [name, value, pointAttrs] of expected) {
+      const metric = sums.get(name);
+      expect(metric?.unit, name).toBe("{token}");
+      expect(metric?.monotonic, name).toBe(true);
+      expect(metric?.points, name).toEqual([{ attrs: pointAttrs, value }]);
+    }
+  });
+
+  it("adds nothing to the usage counters for zero or missing counts", async () => {
+    const model = withSemconv(
+      stubModel("claude-zero-usage", async () =>
+        withUsage(generateResult(RESPONSE), { input: 0, cacheRead: 0, reasoning: 0 }),
+      ),
+      ANTHROPIC_TARGET,
+    );
+    await startWindow();
+
+    await model.doGenerate(generateParams("Hello"));
+
+    const counters = [...(await windowSums()).keys()].filter((name) =>
+      name.startsWith("gen_ai.client.inference.usage."),
+    );
+    expect(counters).toEqual([]);
+    expect(
+      await metricCount("gen_ai.client.inference.operation.input_tokens", {
+        "gen_ai.request.model": "claude-zero-usage",
+      }),
+    ).toBe(1);
+  });
+
+  it("emits no details event for a failed call while capture is off", async () => {
+    vi.useFakeTimers();
+    const model = withSemconv(
+      stubModel("claude-sonnet-4", vi.fn().mockRejectedValue(new Error("down"))),
+      ANTHROPIC_TARGET,
+    );
+
+    const promise = model.doGenerate(generateParams("Email owner@example.com", "Be brief."));
+    const rejects = expect(promise).rejects.toThrow("down");
+    await vi.runAllTimersAsync();
+    await rejects;
+
+    const events = findSpan("chat claude-sonnet-4").events;
+    expect(events.map((e) => e.name)).not.toContain(DETAILS_EVENT);
+    for (const event of events) {
+      expect(Object.keys(event.attributes ?? {}).filter((k) => k.includes("messages"))).toEqual([]);
+    }
   });
 
   it("records inference tokens and duration with the spec attributes and buckets", async () => {

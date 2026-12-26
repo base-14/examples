@@ -26,6 +26,12 @@ type GenerateResponse struct {
 	OutputTokens int
 	CostUSD      float64
 	FinishReason string
+
+	// CacheReadInputTokens and ReasoningOutputTokens are the subsets of the
+	// input and output counts the provider reports separately. Zero when the
+	// provider reports none.
+	CacheReadInputTokens  int
+	ReasoningOutputTokens int
 }
 
 type Provider interface {

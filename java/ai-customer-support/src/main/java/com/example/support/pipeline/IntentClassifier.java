@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import com.example.support.filter.PiiFilter;
 import com.example.support.llm.LlmResponse;
 import com.example.support.llm.LlmService;
 import com.example.support.model.IntentResult;
@@ -47,10 +48,12 @@ public class IntentClassifier {
 
     private final LlmService llmService;
     private final Telemetry telemetry;
+    private final PiiFilter piiFilter;
 
-    public IntentClassifier(LlmService llmService, Telemetry telemetry) {
+    public IntentClassifier(LlmService llmService, Telemetry telemetry, PiiFilter piiFilter) {
         this.llmService = llmService;
         this.telemetry = telemetry;
+        this.piiFilter = piiFilter;
     }
 
     public IntentResult classify(String userMessage) {
@@ -66,7 +69,8 @@ public class IntentClassifier {
             span.setAttribute("base14.support.confidence", result.confidence());
             span.setAttribute("base14.support.sub_category", result.subCategory());
             if (!result.entities().isEmpty()) {
-                span.setAttribute("base14.support.entities", String.join(",", result.entities()));
+                span.setAttribute("base14.support.entities",
+                    piiFilter.scrub(String.join(",", result.entities())));
             }
 
             log.debug("Classified intent: {} (confidence={}, sub={})",

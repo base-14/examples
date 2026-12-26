@@ -37,7 +37,13 @@ const metricReader = new PeriodicExportingMetricReader({
   exportTimeoutMillis: 5_000,
 });
 
-const meterProvider = new MeterProvider({ readers: [metricReader] });
+const windowReader = new PeriodicExportingMetricReader({
+  exporter: new InMemoryMetricExporter(AggregationTemporality.DELTA),
+  exportIntervalMillis: 600_000,
+  exportTimeoutMillis: 5_000,
+});
+
+const meterProvider = new MeterProvider({ readers: [metricReader, windowReader] });
 metrics.setGlobalMeterProvider(meterProvider);
 
 export function finishedSpans(): ReadableSpan[] {
@@ -114,4 +120,44 @@ export async function histogramBoundaries(name: string): Promise<number[] | unde
     }
   }
   return undefined;
+}
+
+export interface SumPoint {
+  attrs: Attributes;
+  value: number;
+}
+
+export interface SumMetric {
+  unit: string;
+  monotonic: boolean;
+  points: SumPoint[];
+}
+
+/**
+ * Start a measurement window for `windowSums`. The window reader uses delta
+ * temporality, so it reports only what was recorded since the last collect,
+ * including an add of 0 on an attribute set that already had points.
+ */
+export async function startWindow(): Promise<void> {
+  await windowReader.collect();
+}
+
+/** Counter data points recorded since `startWindow`, by metric name. */
+export async function windowSums(): Promise<Map<string, SumMetric>> {
+  const sums = new Map<string, SumMetric>();
+  const { resourceMetrics } = await windowReader.collect();
+  for (const scope of resourceMetrics.scopeMetrics) {
+    for (const metric of scope.metrics) {
+      if (metric.dataPointType !== DataPointType.SUM) continue;
+      sums.set(metric.descriptor.name, {
+        unit: metric.descriptor.unit,
+        monotonic: metric.isMonotonic,
+        points: metric.dataPoints.map((point) => ({
+          attrs: point.attributes,
+          value: point.value as number,
+        })),
+      });
+    }
+  }
+  return sums;
 }

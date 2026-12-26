@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"ai-data-analyst/internal/telemetry"
@@ -195,20 +196,68 @@ func TestContentCaptureGate(t *testing.T) {
 		assert.Empty(t, span.Events, "no event is recorded when capture is off")
 	})
 
-	t.Run("on records one inference event", func(t *testing.T) {
+	t.Run("on records one structured details event", func(t *testing.T) {
 		span := run(true).span(t, "chat gpt-4.1")
 		require.Len(t, span.Events, 1)
 		event := span.Events[0]
 		assert.Equal(t, "gen_ai.client.inference.operation.details", event.Name)
 
-		attrs := map[string]string{}
-		for _, kv := range event.Attributes {
-			attrs[string(kv.Key)] = kv.Value.AsString()
-		}
-		assert.Equal(t, "Say hello", attrs["gen_ai.input.messages"])
-		assert.Equal(t, "You are a test assistant.", attrs["gen_ai.system_instructions"])
-		assert.Equal(t, "Hello!", attrs["gen_ai.output.messages"])
+		attrs := eventAttrs(event)
+		assert.Equal(t, "chat", attrs["gen_ai.operation.name"])
+		assert.Equal(t, "openai", attrs["gen_ai.provider.name"])
+		assert.Equal(t, "gpt-4.1", attrs["gen_ai.request.model"])
+		assert.NotContains(t, attrs, "error.type")
+		assert.Equal(t, []any{map[string]any{
+			"role":  "user",
+			"parts": []any{map[string]any{"type": "text", "content": "Say hello"}},
+		}}, attrs["gen_ai.input.messages"])
+		assert.Equal(t, []any{map[string]any{"type": "text", "content": "You are a test assistant."}},
+			attrs["gen_ai.system_instructions"])
+		assert.Equal(t, []any{map[string]any{
+			"role":          "assistant",
+			"parts":         []any{map[string]any{"type": "text", "content": "Hello!"}},
+			"finish_reason": "stop",
+		}}, attrs["gen_ai.output.messages"])
 	})
+}
+
+// plainValue turns an attribute value into strings, slices and maps, so
+// structured content can be compared as a whole.
+func plainValue(v attribute.Value) any {
+	switch v.Type() {
+	case attribute.SLICE:
+		out := []any{}
+		for _, item := range v.AsSlice() {
+			out = append(out, plainValue(item))
+		}
+		return out
+	case attribute.MAP:
+		out := map[string]any{}
+		for _, kv := range v.AsMap() {
+			out[string(kv.Key)] = plainValue(kv.Value)
+		}
+		return out
+	default:
+		return v.AsInterface()
+	}
+}
+
+func eventAttrs(event sdktrace.Event) map[string]any {
+	attrs := map[string]any{}
+	for _, kv := range event.Attributes {
+		attrs[string(kv.Key)] = plainValue(kv.Value)
+	}
+	return attrs
+}
+
+func messageText(t *testing.T, attrs map[string]any, key string) string {
+	t.Helper()
+	messages, ok := attrs[key].([]any)
+	require.True(t, ok, "%s is a list", key)
+	require.Len(t, messages, 1)
+	parts := messages[0].(map[string]any)["parts"].([]any)
+	require.Len(t, parts, 1)
+	return parts[0].(map[string]any)["content"].(string)
 }
 
 func TestContentEventOmitsEmptySystemInstructions(t *testing.T) {
@@ -240,12 +289,55 @@ func TestContentEventScrubsPII(t *testing.T) {
 
 	span := rec.span(t, "chat gpt-4.1")
 	require.Len(t, span.Events, 1)
-	attrs := map[string]string{}
-	for _, kv := range span.Events[0].Attributes {
-		attrs[string(kv.Key)] = kv.Value.AsString()
+	attrs := eventAttrs(span.Events[0])
+	assert.Equal(t, "My card is [CARD]", messageText(t, attrs, "gen_ai.input.messages"))
+	assert.Equal(t, "Contact [EMAIL] or call [PHONE]", messageText(t, attrs, "gen_ai.output.messages"))
+}
+
+func TestContentEventCapsEachTextValue(t *testing.T) {
+	primary := openAIMock()
+	primary.resp.Content = strings.Repeat("b", 2500)
+	client, rec := newTestClient(t, primary, nil)
+	client.CaptureContent = true
+
+	req := testReq()
+	req.Prompt = strings.Repeat("a", 1500)
+	req.System = strings.Repeat("s", 800)
+	_, err := client.Generate(context.Background(), req)
+	require.NoError(t, err)
+
+	attrs := eventAttrs(rec.span(t, "chat gpt-4.1").Events[0])
+	assert.Len(t, messageText(t, attrs, "gen_ai.input.messages"), 1000)
+	assert.Len(t, messageText(t, attrs, "gen_ai.output.messages"), 2000)
+	system := attrs["gen_ai.system_instructions"].([]any)[0].(map[string]any)["content"].(string)
+	assert.Len(t, system, 500)
+}
+
+func TestFailedChatDetailsEventHasNoOutput(t *testing.T) {
+	primary := &mockProvider{
+		name:    "openai",
+		address: "api.openai.com",
+		port:    443,
+		failN:   10,
+		failErr: errors.New("503 service unavailable"),
 	}
-	assert.Equal(t, "My card is [CARD]", attrs["gen_ai.input.messages"])
-	assert.Equal(t, "Contact [EMAIL] or call [PHONE]", attrs["gen_ai.output.messages"])
+	client, rec := newTestClient(t, primary, nil)
+	client.CaptureContent = true
+
+	_, err := client.Generate(context.Background(), testReq())
+	require.Error(t, err)
+
+	span := rec.span(t, "chat gpt-4.1")
+	var details map[string]any
+	for _, e := range span.Events {
+		if e.Name == "gen_ai.client.inference.operation.details" {
+			details = eventAttrs(e)
+		}
+	}
+	require.NotNil(t, details, "the failed call still records the details event when capture is on")
+	assert.Equal(t, "server_error", details["error.type"])
+	assert.Equal(t, "Say hello", messageText(t, details, "gen_ai.input.messages"))
+	assert.NotContains(t, details, "gen_ai.output.messages")
 }
 
 func TestFailedChatRecordsErrorOnSpan(t *testing.T) {
@@ -375,4 +467,21 @@ func TestClassifyError(t *testing.T) {
 			assert.Equal(t, tt.expected, classifyError(tt.err))
 		})
 	}
+}
+
+func TestChatAddsReportedCacheAndReasoningTokens(t *testing.T) {
+	primary := openAIMock()
+	primary.resp.CacheReadInputTokens = 4
+	primary.resp.ReasoningOutputTokens = 2
+	client, rec := newTestClient(t, primary, nil)
+
+	_, err := client.Generate(context.Background(), testReq())
+	require.NoError(t, err)
+
+	cacheRead := counterPoints(t, rec.metrics, "gen_ai.client.inference.usage.cache_read.input_tokens")
+	require.Len(t, cacheRead, 1)
+	assert.Equal(t, int64(4), cacheRead[0].value)
+	reasoning := counterPoints(t, rec.metrics, "gen_ai.client.inference.usage.reasoning.output_tokens")
+	require.Len(t, reasoning, 1)
+	assert.Equal(t, int64(2), reasoning[0].value)
 }

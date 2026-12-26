@@ -93,6 +93,10 @@ Every report generation produces a trace with:
 | `gen_ai.client.inference.operation.input_tokens` | histogram | Input tokens per LLM call. A failed call records 0 with `error.type`. |
 | `gen_ai.client.inference.operation.output_tokens` | histogram | Output tokens per LLM call. A failed call records 0 with `error.type`. |
 | `gen_ai.client.inference.duration` | histogram | Wall-clock seconds per LLM call, on success and failure. |
+| `gen_ai.client.inference.usage.input_tokens` | counter | Input tokens the provider reported, with `gen_ai.token.modality=unknown`. Only positive counts are added, so a failed call adds nothing. |
+| `gen_ai.client.inference.usage.output_tokens` | counter | Output tokens the provider reported, with `gen_ai.token.modality=unknown`. Only positive counts are added. |
+| `gen_ai.client.inference.usage.cache_read.input_tokens` | counter | Cached input tokens, when an OpenAI-compatible provider reports them. |
+| `gen_ai.client.inference.usage.reasoning.output_tokens` | counter | Reasoning tokens, when an OpenAI-compatible provider reports them. |
 | `base14.gen_ai.cost` | counter | Cost in USD from `_shared/pricing.json`. Models missing from the file cost 0. |
 | `base14.gen_ai.retry.count` | counter | Retry attempts, excluding the initial attempt. |
 | `base14.gen_ai.fallback.count` | counter | Switches to the fallback provider. |
@@ -107,9 +111,14 @@ The two HTTP metrics also carry `base14.http.status_class` (`2xx`, `4xx`, `5xx`)
 
 Prompts and completions are not recorded by default. Set
 `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` to add the
-`gen_ai.client.inference.operation.details` event to each chat span. Its content is scrubbed of
-emails, phone numbers and card-like numbers, and truncated to 1000 characters for the prompt, 500
-for the system instructions and 2000 for the completion.
+`gen_ai.client.inference.operation.details` event to each chat span. The event carries
+`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` and, for a failed call,
+`error.type`. `gen_ai.input.messages`, `gen_ai.system_instructions` and `gen_ai.output.messages`
+hold the semconv message structure serialized as JSON strings, since span event attributes in
+`opentelemetry` 0.33 take only simple values. A failed call has no `gen_ai.output.messages`. Each
+text value is scrubbed of emails, phone numbers, IPv4 addresses and card-like numbers, and
+truncated to 1000 characters for the prompt, 500 for the system instructions and 2000 for the
+completion.
 
 ### Verify Telemetry
 

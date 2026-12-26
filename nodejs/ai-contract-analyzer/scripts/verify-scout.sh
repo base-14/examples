@@ -210,6 +210,12 @@ else
   absent_log "No gen_ai.client.error.count metric"    "gen_ai.client.error.count"    "$LOGS_FILE"
   absent_log "No gen_ai.client.token.usage metric"    "gen_ai.client.token.usage"    "$LOGS_FILE"
   absent_log "No gen_ai.token.type attr"              "gen_ai.token.type"            "$LOGS_FILE"
+  absent_log "No gen_ai.client.operation.duration metric" "gen_ai.client.operation.duration" "$LOGS_FILE"
+  absent_log "No gen_ai.client.operation.time_to_first_chunk metric" \
+             "gen_ai.client.operation.time_to_first_chunk" "$LOGS_FILE"
+  absent_log "No gen_ai.client.operation.time_per_output_chunk metric" \
+             "gen_ai.client.operation.time_per_output_chunk" "$LOGS_FILE"
+  absent_log "No gen_ai.invoke_workflow.duration metric" "gen_ai.invoke_workflow.duration" "$LOGS_FILE"
 
   # The inference event appears only when content capture is switched on, so
   # its absence in a default run is expected.
@@ -227,7 +233,15 @@ else
   check_log "Metric: gen_ai.client.inference.operation.output_tokens" \
             "gen_ai.client.inference.operation.output_tokens" "$LOGS_FILE"
   check_log "Metric: gen_ai.client.inference.duration" "gen_ai.client.inference.duration" "$LOGS_FILE"
-  check_log "Metric: gen_ai.client.operation.duration" "gen_ai.client.operation.duration" "$LOGS_FILE"
+  check_log "Metric: gen_ai.client.inference.usage.input_tokens" \
+            "gen_ai.client.inference.usage.input_tokens" "$LOGS_FILE"
+  check_log "Metric: gen_ai.client.inference.usage.output_tokens" \
+            "gen_ai.client.inference.usage.output_tokens" "$LOGS_FILE"
+  check_log "Attr: gen_ai.token.modality"              "gen_ai.token.modality"            "$LOGS_FILE"
+  check_log "Metric: gen_ai.client.embeddings.duration" "gen_ai.client.embeddings.duration" "$LOGS_FILE"
+  check_log "Metric: gen_ai.client.embeddings.operation.input_tokens" \
+            "gen_ai.client.embeddings.operation.input_tokens" "$LOGS_FILE"
+  check_log "Metric: gen_ai.retrieval.duration"        "gen_ai.retrieval.duration"        "$LOGS_FILE"
   check_log "Metric: base14.gen_ai.cost"               "base14.gen_ai.cost"               "$LOGS_FILE"
   warn_log  "Metric: base14.gen_ai.retry.count"        "base14.gen_ai.retry.count"        "$LOGS_FILE"
   warn_log  "Metric: base14.gen_ai.fallback.count"     "base14.gen_ai.fallback.count"     "$LOGS_FILE"
@@ -259,7 +273,9 @@ echo ""
 echo "  $(cyan "Cost and Token Dashboard:")"
 echo "    [ ] base14.gen_ai.cost is non-zero for a hosted provider, zero for Ollama"
 echo "    [ ] gen_ai.client.inference.operation.input_tokens and output_tokens record every chat call"
-echo "    [ ] gen_ai.client.inference.duration covers chat calls, gen_ai.client.operation.duration covers embeddings"
+echo "    [ ] gen_ai.client.inference.usage.input_tokens and output_tokens carry gen_ai.token.modality"
+echo "    [ ] gen_ai.client.inference.duration covers chat calls, gen_ai.client.embeddings.duration covers embeddings"
+echo "    [ ] gen_ai.retrieval.duration covers retrieval contract_chunks"
 echo "    [ ] base14.gen_ai.cost_usd appears per chat span"
 echo ""
 echo "  $(cyan "Error and Retry Dashboard:")"

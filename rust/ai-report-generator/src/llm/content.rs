@@ -12,6 +12,13 @@ static EMAIL: LazyLock<Regex> =
 static CARD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:\d{4}[-\s]?){3}\d{4}\b").unwrap());
 
+static IPV4: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b",
+    )
+    .unwrap()
+});
+
 static PHONE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:\+?\d{1,2}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b").unwrap()
 });
@@ -23,7 +30,30 @@ pub fn scrub(text: &str) -> String {
 
     let without_emails = EMAIL.replace_all(text, "[EMAIL]");
     let without_cards = CARD.replace_all(&without_emails, "[CARD]");
-    PHONE.replace_all(&without_cards, "[PHONE]").into_owned()
+    let without_ips = replace_ipv4(&without_cards, "[IP]");
+    PHONE.replace_all(&without_ips, "[PHONE]").into_owned()
+}
+
+/// Replaces dotted quads with every octet in 0-255, keeping matches that sit
+/// inside a longer dotted number such as a five-part version string.
+fn replace_ipv4(text: &str, replacement: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for found in IPV4.find_iter(text) {
+        let (start, end) = (found.start(), found.end());
+        let part_of_longer_number =
+            (start >= 2 && bytes[start - 1] == b'.' && bytes[start - 2].is_ascii_digit())
+                || (end + 1 < bytes.len() && bytes[end] == b'.' && bytes[end + 1].is_ascii_digit());
+        if part_of_longer_number {
+            continue;
+        }
+        out.push_str(&text[last..start]);
+        out.push_str(replacement);
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 pub fn truncate(text: &str, max_chars: usize) -> String {
@@ -53,6 +83,25 @@ mod tests {
     fn scrubs_phone_numbers() {
         assert_eq!(scrub("call 415-555-0134 now"), "call [PHONE] now");
         assert_eq!(scrub("call +1 (415) 555-0134 now"), "call [PHONE] now");
+    }
+
+    #[test]
+    fn scrubs_ipv4_addresses() {
+        assert_eq!(scrub("host 192.168.7.9 failed"), "host [IP] failed");
+        assert_eq!(scrub("server 10.9.8.7."), "server [IP].");
+        assert_eq!(
+            scrub("I am ops@example.com on 172.16.4.5"),
+            "I am [EMAIL] on [IP]"
+        );
+    }
+
+    #[test]
+    fn leaves_ipv4_lookalikes_alone() {
+        assert_eq!(scrub("value 256.1.1.1 stays"), "value 256.1.1.1 stays");
+        assert_eq!(
+            scrub("release v1.2.3.4 and 1.2.3.4.5"),
+            "release v1.2.3.4 and 1.2.3.4.5"
+        );
     }
 
     #[test]

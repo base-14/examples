@@ -63,12 +63,19 @@ func (p *OpenAIProvider) Generate(ctx context.Context, req GenerateRequest) (*Ge
 		finishReason = string(resp.Choices[0].FinishReason)
 	}
 
-	return &GenerateResponse{
+	out := &GenerateResponse{
 		Content:      content,
 		Model:        resp.Model,
 		ResponseID:   resp.ID,
 		InputTokens:  resp.Usage.PromptTokens,
 		OutputTokens: resp.Usage.CompletionTokens,
 		FinishReason: finishReason,
-	}, nil
+	}
+	if details := resp.Usage.PromptTokensDetails; details != nil {
+		out.CacheReadInputTokens = details.CachedTokens
+	}
+	if details := resp.Usage.CompletionTokensDetails; details != nil {
+		out.ReasoningOutputTokens = details.ReasoningTokens
+	}
+	return out, nil
 }

@@ -33,6 +33,7 @@ import org.springframework.ai.model.tool.ToolExecutionResult;
 import com.example.support.config.AppConfig;
 import com.example.support.telemetry.ConversationScope;
 import com.example.support.telemetry.GenAi;
+import com.example.support.telemetry.MetricAssertions;
 import com.example.support.telemetry.TestOtel;
 import com.example.support.telemetry.TestVectors;
 
@@ -48,8 +49,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Retry and fallback behaviour against {@code _shared/test-vectors/chat-with-retry.json}
- * and {@code chat-with-fallback.json}, asserted on the metrics the SDK exports.
+ * Retry, fallback and inference metrics against {@code _shared/test-vectors}: chat-completion,
+ * chat-with-retry, chat-with-fallback, chat-failed and chat-zero-output-tokens, asserted on the
+ * metrics the SDK exports.
  */
 class LlmResilienceVectorTest {
 
@@ -109,6 +111,9 @@ class LlmResilienceVectorTest {
         assertTrue(conversationEvents(GenAi.FALLBACK_EVENT).isEmpty(), "retry succeeded, no fallback event");
         assertTrue(metric("base14.gen_ai.error.count").isEmpty(), "retry succeeded, no error");
         assertInferenceDuration(setup);
+        assertFailedAttemptRecordsZeroTokens(GenAi.INFERENCE_INPUT_TOKENS_METRIC, success.get("input_tokens").asLong());
+        assertFailedAttemptRecordsZeroTokens(GenAi.INFERENCE_OUTPUT_TOKENS_METRIC, success.get("output_tokens").asLong());
+        MetricAssertions.assertUsageCounters(otel.metrics(), vector);
     }
 
     @Test
@@ -157,6 +162,114 @@ class LlmResilienceVectorTest {
             attributes.get(AttributeKey.stringKey("gen_ai.provider.name")));
         assertEquals(setup.get("fallback_provider").asText(),
             attributes.get(AttributeKey.stringKey("base14.gen_ai.fallback.provider")));
+
+        MetricAssertions.assertUsageCounters(otel.metrics(), vector);
+    }
+
+    @Test
+    void aCompletionRecordsTheTokenHistogramsAndUsageCounters() {
+        JsonNode vector = TestVectors.load("chat-completion.json");
+        JsonNode input = vector.get("input");
+
+        ChatModel model = mock(ChatModel.class);
+        when(model.call(any(Prompt.class))).thenReturn(chatResponse(vector.get("mock_response")));
+
+        singleProviderService(input, model).generateCapable(input.get("system").asText(), input.get("prompt").asText());
+
+        MetricAssertions.assertTokenHistogram(otel.metrics(),
+            MetricAssertions.expectedMetric(vector, GenAi.INFERENCE_INPUT_TOKENS_METRIC));
+        MetricAssertions.assertTokenHistogram(otel.metrics(),
+            MetricAssertions.expectedMetric(vector, GenAi.INFERENCE_OUTPUT_TOKENS_METRIC));
+        MetricAssertions.assertUsageCounters(otel.metrics(), vector);
+        assertNoMetrics(vector.get("not_expected"));
+    }
+
+    /**
+     * The vector names the error {@code Exception}, the Python class. This gateway records the
+     * Java class name, so the expected error.type is swapped for {@code RuntimeException}.
+     */
+    @Test
+    void aCallThatFailsEveryAttemptRecordsDurationAndZeroTokensWithErrorType() {
+        JsonNode vector = TestVectors.load("chat-failed.json");
+        JsonNode setup = vector.get("setup");
+
+        ChatModel model = mock(ChatModel.class);
+        when(model.call(any(Prompt.class))).thenThrow(new RuntimeException("Service unavailable"));
+
+        LlmService service = singleProviderService(setup, model);
+        assertThrows(RuntimeException.class, () -> service.generateCapable("You are helpful.", "Hello"));
+        verify(model, times(3)).call(any(Prompt.class));
+
+        String errorType = "RuntimeException";
+        assertEquals("Exception", vector.get("expected_error").get("error.type").asText(),
+            "the vector's error.type is the Python class name");
+
+        MetricData duration = metric(GenAi.INFERENCE_DURATION_METRIC)
+            .orElseThrow(() -> new AssertionError("gen_ai.client.inference.duration was not recorded"));
+        JsonNode durationAttrs = withErrorType(
+            MetricAssertions.expectedMetric(vector, GenAi.INFERENCE_DURATION_METRIC).get("every_record").get("attrs"),
+            errorType);
+        for (HistogramPointData point : duration.getHistogramData().getPoints()) {
+            assertTrue(MetricAssertions.attributesMatch(point.getAttributes(), durationAttrs),
+                "duration point " + point.getAttributes() + " carries " + durationAttrs);
+            assertTrue(point.getMin() > 0, "each attempt has a positive duration");
+        }
+        assertEquals(3L, duration.getHistogramData().getPoints().stream().mapToLong(HistogramPointData::getCount).sum(),
+            "one duration record per attempt");
+
+        for (String name : List.of(GenAi.INFERENCE_INPUT_TOKENS_METRIC, GenAi.INFERENCE_OUTPUT_TOKENS_METRIC)) {
+            JsonNode expected = MetricAssertions.expectedMetric(vector, name).deepCopy();
+            ((com.fasterxml.jackson.databind.node.ObjectNode) expected.get("every_record"))
+                .set("attrs", withErrorType(expected.get("every_record").get("attrs"), errorType));
+            MetricAssertions.assertTokenHistogram(otel.metrics(), expected);
+        }
+
+        assertEquals(expectedMetricValue(vector, "base14.gen_ai.retry.count"), sum("base14.gen_ai.retry.count"));
+        LongPointData error = onlyLongPoint("base14.gen_ai.error.count");
+        assertEquals(expectedMetricValue(vector, "base14.gen_ai.error.count"), error.getValue());
+        assertEquals(setup.get("provider").asText(),
+            error.getAttributes().get(AttributeKey.stringKey("gen_ai.provider.name")));
+        assertEquals(errorType, error.getAttributes().get(AttributeKey.stringKey("error.type")));
+
+        MetricAssertions.assertUsageCounters(otel.metrics(), vector);
+        assertNoMetrics(vector.get("not_expected"));
+    }
+
+    @Test
+    void aZeroOutputCountIsRecordedOnTheHistogramButNotTheCounter() {
+        JsonNode vector = TestVectors.load("chat-zero-output-tokens.json");
+        JsonNode input = vector.get("input");
+
+        ChatModel model = mock(ChatModel.class);
+        when(model.call(any(Prompt.class))).thenReturn(chatResponse(vector.get("mock_response")));
+
+        singleProviderService(input, model).generateCapable(input.get("system").asText(), input.get("prompt").asText());
+
+        MetricAssertions.assertTokenHistogram(otel.metrics(),
+            MetricAssertions.expectedMetric(vector, GenAi.INFERENCE_INPUT_TOKENS_METRIC));
+        MetricAssertions.assertTokenHistogram(otel.metrics(),
+            MetricAssertions.expectedMetric(vector, GenAi.INFERENCE_OUTPUT_TOKENS_METRIC));
+        MetricAssertions.assertUsageCounters(otel.metrics(), vector);
+        assertTrue(metric(GenAi.USAGE_OUTPUT_TOKENS_METRIC).isEmpty(), "a zero count adds no counter point");
+        assertNoMetrics(vector.get("not_expected"));
+    }
+
+    @Test
+    void aResponseWithNoUsageRecordsZeroOnTheHistogramsAndNothingOnTheCounters() {
+        JsonNode input = TestVectors.load("chat-completion.json").get("input");
+
+        ChatModel model = mock(ChatModel.class);
+        when(model.call(any(Prompt.class))).thenReturn(textResponse("Hi"));
+
+        singleProviderService(input, model).generateCapable("You are helpful.", "Hello");
+
+        for (String name : List.of(GenAi.INFERENCE_INPUT_TOKENS_METRIC, GenAi.INFERENCE_OUTPUT_TOKENS_METRIC)) {
+            HistogramPointData point = metric(name).orElseThrow().getHistogramData().getPoints().iterator().next();
+            assertEquals(1L, point.getCount());
+            assertEquals(0.0, point.getSum());
+        }
+        assertTrue(metric(GenAi.USAGE_INPUT_TOKENS_METRIC).isEmpty(), "no usage adds no input counter point");
+        assertTrue(metric(GenAi.USAGE_OUTPUT_TOKENS_METRIC).isEmpty(), "no usage adds no output counter point");
     }
 
     /**
@@ -328,6 +441,46 @@ class LlmResilienceVectorTest {
             "openAiChatModel", fallback);
         return new LlmService(models, config, new Pricing(), conversations,
             toolCallingManager, otel.telemetry());
+    }
+
+    /** One provider, with the fallback pointing at the same provider and model so it never runs. */
+    private LlmService singleProviderService(JsonNode target, ChatModel model) {
+        String provider = target.get("provider").asText();
+        String modelName = target.get("model").asText();
+        AppConfig config = new AppConfig(provider, modelName, modelName, provider, modelName, 1024, 0.7);
+        Map<String, ChatModel> models = Map.of(beanName(provider), model);
+        return new LlmService(models, config, new Pricing(), conversations,
+            ToolCallingManager.builder().build(), otel.telemetry());
+    }
+
+    private static String beanName(String provider) {
+        return switch (provider) {
+            case "anthropic" -> "anthropicChatModel";
+            case "openai" -> "openAiChatModel";
+            default -> "ollamaChatModel";
+        };
+    }
+
+    private static JsonNode withErrorType(JsonNode attrs, String errorType) {
+        return ((com.fasterxml.jackson.databind.node.ObjectNode) attrs.deepCopy()).put("error.type", errorType);
+    }
+
+    private void assertNoMetrics(JsonNode notExpected) {
+        for (JsonNode entry : notExpected) {
+            String name = entry.get("metric").asText();
+            assertTrue(metric(name).isEmpty(), name + " is not expected: " + entry.get("note").asText());
+        }
+    }
+
+    /** The failed attempt records 0 with error.type; the successful one records the real count. */
+    private void assertFailedAttemptRecordsZeroTokens(String name, long successCount) {
+        MetricData data = metric(name).orElseThrow(() -> new AssertionError(name + " was not recorded"));
+        var points = data.getHistogramData().getPoints();
+        assertEquals(2, points.size(), name + ": one failed and one successful attempt");
+        for (HistogramPointData point : points) {
+            boolean failed = point.getAttributes().get(AttributeKey.stringKey("error.type")) != null;
+            assertEquals(failed ? 0.0 : (double) successCount, point.getSum(), name + " value");
+        }
     }
 
     private LlmService sameTargetService(ChatModel model) {

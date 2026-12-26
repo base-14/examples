@@ -46,8 +46,17 @@ public final class GenAi {
     public static final String FALLBACK_METRIC = "base14.gen_ai.fallback.count";
     public static final String ERROR_METRIC = "base14.gen_ai.error.count";
     public static final String INFERENCE_DURATION_METRIC = "gen_ai.client.inference.duration";
+    public static final String INFERENCE_INPUT_TOKENS_METRIC = "gen_ai.client.inference.operation.input_tokens";
+    public static final String INFERENCE_OUTPUT_TOKENS_METRIC = "gen_ai.client.inference.operation.output_tokens";
+    public static final String USAGE_INPUT_TOKENS_METRIC = "gen_ai.client.inference.usage.input_tokens";
+    public static final String USAGE_OUTPUT_TOKENS_METRIC = "gen_ai.client.inference.usage.output_tokens";
+    public static final String RETRIEVAL_DURATION_METRIC = "gen_ai.retrieval.duration";
+    public static final String TOKEN_MODALITY = "gen_ai.token.modality";
+    public static final String UNKNOWN_MODALITY = "unknown";
     public static final List<Double> DURATION_BUCKETS = List.of(
         0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92);
+    public static final List<Long> TOKEN_BUCKETS = List.of(
+        1L, 4L, 16L, 64L, 256L, 1024L, 4096L, 16384L, 65536L, 262144L, 1048576L, 4194304L, 16777216L, 67108864L);
 
     public static final String FALLBACK_EVENT = "provider_fallback";
     public static final String TOOL_FAILED_EVENT = "tool_execution_failed";

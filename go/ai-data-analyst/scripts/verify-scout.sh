@@ -239,10 +239,28 @@ if [ "${SKIP_LOG_CHECK:-0}" = "0" ]; then
     warn_log  "Metric: gen_ai.client.inference.operation.input_tokens"  "gen_ai.client.inference.operation.input_tokens"  "$LOGS_FILE"
     warn_log  "Metric: gen_ai.client.inference.operation.output_tokens" "gen_ai.client.inference.operation.output_tokens" "$LOGS_FILE"
     warn_log  "Metric: gen_ai.client.inference.duration"  "gen_ai.client.inference.duration"  "$LOGS_FILE"
+    warn_log  "Metric: gen_ai.client.inference.usage.input_tokens"  "gen_ai.client.inference.usage.input_tokens"  "$LOGS_FILE"
+    warn_log  "Metric: gen_ai.client.inference.usage.output_tokens" "gen_ai.client.inference.usage.output_tokens" "$LOGS_FILE"
+    warn_log  "Attr: gen_ai.token.modality (on usage counters)"     "gen_ai.token.modality"                       "$LOGS_FILE"
     warn_log  "Metric: base14.gen_ai.cost"               "Name: base14.gen_ai.cost"         "$LOGS_FILE"
     warn_log  "Metric: base14.gen_ai.retry.count"        "base14.gen_ai.retry.count"        "$LOGS_FILE"
     warn_log  "Metric: base14.gen_ai.fallback.count"     "base14.gen_ai.fallback.count"     "$LOGS_FILE"
     warn_log  "Metric: base14.gen_ai.error.count"        "base14.gen_ai.error.count"        "$LOGS_FILE"
+    echo "  $(dim "(cache_read and reasoning counters appear only when the provider reports those counts)")"
+    METRICS_CLEAN=1
+    for metric in gen_ai.client.token.usage gen_ai.client.operation.duration \
+      gen_ai.client.operation.time_to_first_chunk gen_ai.client.operation.time_per_output_chunk \
+      gen_ai.invoke_workflow.duration; do
+      if grep -q "$metric" "$LOGS_FILE" 2>/dev/null; then
+        echo "  $(red "FAIL") Replaced metric still emitted: ${metric}"
+        FAIL=$((FAIL + 1))
+        METRICS_CLEAN=0
+      fi
+    done
+    if [ "$METRICS_CLEAN" = "1" ]; then
+      echo "  $(green "PASS") The replaced GenAI metric names are absent"
+      PASS=$((PASS + 1))
+    fi
 
     # Domain Metrics
     echo "  $(dim "--- Domain Metrics ---")"

@@ -223,6 +223,59 @@ func metricExists(t *testing.T, reader *sdkmetric.ManualReader, name string) boo
 	return len(collectMetrics(t, reader, name)) > 0
 }
 
+type expectedUsageCounter struct {
+	Name    string `json:"name"`
+	Records []struct {
+		Value float64        `json:"value"`
+		Attrs map[string]any `json:"attrs"`
+	} `json:"records"`
+}
+
+type usagePoint struct {
+	value int64
+	attrs attribute.Set
+}
+
+func counterPoints(t *testing.T, reader *sdkmetric.ManualReader, name string) []usagePoint {
+	t.Helper()
+	var points []usagePoint
+	for _, m := range collectMetrics(t, reader, name) {
+		sum, ok := m.Data.(metricdata.Sum[int64])
+		require.True(t, ok, "%s is an int64 counter", name)
+		assert.True(t, sum.IsMonotonic, "%s is monotonic", name)
+		for _, dp := range sum.DataPoints {
+			points = append(points, usagePoint{value: dp.Value, attrs: dp.Attributes})
+		}
+	}
+	return points
+}
+
+// assertUsageCounters checks that each usage counter holds exactly the data
+// points the vector lists, with no error.type and no zero values.
+func assertUsageCounters(t *testing.T, reader *sdkmetric.ManualReader, expected []expectedUsageCounter) {
+	t.Helper()
+	require.NotEmpty(t, expected, "the vector lists expected_usage_counters")
+	for _, counter := range expected {
+		points := counterPoints(t, reader, counter.Name)
+		require.Len(t, points, len(counter.Records), "%s data points", counter.Name)
+		for _, record := range counter.Records {
+			var matched bool
+			for _, p := range points {
+				if matchesAttrs(p.attrs, record.Attrs) {
+					matched = true
+					assert.Equal(t, int64(record.Value), p.value, "%s value for %v", counter.Name, record.Attrs)
+				}
+			}
+			assert.True(t, matched, "%s has a data point with %v", counter.Name, record.Attrs)
+		}
+		for _, p := range points {
+			assert.Positive(t, p.value, "%s takes only positive contributions", counter.Name)
+			_, hasError := p.attrs.Value("error.type")
+			assert.False(t, hasError, "%s carries no error.type", counter.Name)
+		}
+	}
+}
+
 func TestChatCompletionVector(t *testing.T) {
 	var vector struct {
 		Input struct {
@@ -233,8 +286,9 @@ func TestChatCompletionVector(t *testing.T) {
 			Temperature float64 `json:"temperature"`
 			MaxTokens   int     `json:"max_tokens"`
 		} `json:"input"`
-		MockResponse mockResponse `json:"mock_response"`
-		ExpectedSpan expectedSpan `json:"expected_span"`
+		MockResponse          mockResponse           `json:"mock_response"`
+		ExpectedSpan          expectedSpan           `json:"expected_span"`
+		ExpectedUsageCounters []expectedUsageCounter `json:"expected_usage_counters"`
 	}
 	loadVector(t, "chat-completion.json", &vector)
 
@@ -274,6 +328,8 @@ func TestChatCompletionVector(t *testing.T) {
 	assert.False(t, metricExists(t, rec.metrics, "base14.gen_ai.retry.count"), "no retries on success")
 	assert.False(t, metricExists(t, rec.metrics, "base14.gen_ai.fallback.count"), "no fallback on success")
 	assert.False(t, metricExists(t, rec.metrics, "base14.gen_ai.error.count"), "no errors on success")
+
+	assertUsageCounters(t, rec.metrics, vector.ExpectedUsageCounters)
 }
 
 func TestChatWithRetryVector(t *testing.T) {
@@ -285,8 +341,9 @@ func TestChatWithRetryVector(t *testing.T) {
 		MockBehavior struct {
 			Attempt2 mockResponse `json:"attempt_2"`
 		} `json:"mock_behavior"`
-		ExpectedSpan    expectedSpan     `json:"expected_span"`
-		ExpectedMetrics []expectedMetric `json:"expected_metrics"`
+		ExpectedSpan          expectedSpan           `json:"expected_span"`
+		ExpectedMetrics       []expectedMetric       `json:"expected_metrics"`
+		ExpectedUsageCounters []expectedUsageCounter `json:"expected_usage_counters"`
 	}
 	loadVector(t, "chat-with-retry.json", &vector)
 
@@ -321,6 +378,8 @@ func TestChatWithRetryVector(t *testing.T) {
 
 	assert.False(t, metricExists(t, rec.metrics, "base14.gen_ai.fallback.count"), "a successful retry needs no fallback")
 	assert.False(t, metricExists(t, rec.metrics, "base14.gen_ai.error.count"), "a successful retry is not an error")
+
+	assertUsageCounters(t, rec.metrics, vector.ExpectedUsageCounters)
 }
 
 func TestChatWithFallbackVector(t *testing.T) {
@@ -334,8 +393,9 @@ func TestChatWithFallbackVector(t *testing.T) {
 		MockBehavior struct {
 			Fallback mockResponse `json:"fallback"`
 		} `json:"mock_behavior"`
-		ExpectedSpans   []expectedSpan   `json:"expected_spans"`
-		ExpectedMetrics []expectedMetric `json:"expected_metrics"`
+		ExpectedSpans         []expectedSpan         `json:"expected_spans"`
+		ExpectedMetrics       []expectedMetric       `json:"expected_metrics"`
+		ExpectedUsageCounters []expectedUsageCounter `json:"expected_usage_counters"`
 	}
 	loadVector(t, "chat-with-fallback.json", &vector)
 
@@ -429,6 +489,154 @@ func TestChatWithFallbackVector(t *testing.T) {
 	}
 	assert.Equal(t, 0.0, metricTotal(t, rec.metrics, "gen_ai.client.inference.operation.input_tokens", failedPrimary),
 		"the failed primary received no usage, so its tokens are zero")
+
+	assertUsageCounters(t, rec.metrics, vector.ExpectedUsageCounters)
+}
+
+func TestChatFailedVector(t *testing.T) {
+	var vector struct {
+		Setup struct {
+			Provider string `json:"provider"`
+			Model    string `json:"model"`
+		} `json:"setup"`
+		ExpectedError struct {
+			Raised bool `json:"raised"`
+		} `json:"expected_error"`
+		ExpectedSpan    expectedSpan `json:"expected_span"`
+		ExpectedMetrics []struct {
+			expectedMetric
+			EveryRecord *struct {
+				Value *float64       `json:"value"`
+				Attrs map[string]any `json:"attrs"`
+			} `json:"every_record"`
+		} `json:"expected_metrics"`
+		ExpectedUsageCounters []expectedUsageCounter `json:"expected_usage_counters"`
+		NotExpected           []struct {
+			Metric string `json:"metric"`
+		} `json:"not_expected"`
+	}
+	loadVector(t, "chat-failed.json", &vector)
+
+	primary := providerFor(t, vector.Setup.Provider, nil)
+	primary.failN = 10
+	primary.failErr = errors.New("Service unavailable")
+
+	client, rec := newTestClient(t, primary, nil)
+	client.CaptureContent = true
+	_, err := client.Generate(context.Background(), GenerateRequest{
+		Model:  vector.Setup.Model,
+		System: "You are helpful.",
+		Prompt: "Hello",
+	})
+	require.True(t, vector.ExpectedError.Raised)
+	require.Error(t, err)
+	assert.Equal(t, 3, primary.calls)
+
+	// The vector names the error by its Python exception class. This client
+	// classifies failures by kind, and "Service unavailable" is unknown_error.
+	const errorType = "unknown_error"
+	span := rec.span(t, vector.ExpectedSpan.Name)
+	assert.Equal(t, codes.Error, span.Status.Code)
+	for key, want := range vector.ExpectedSpan.Attributes {
+		if key == "error.type" {
+			assert.Equal(t, errorType, requireAttr(t, span, key).AsString())
+			continue
+		}
+		assertSpanAttributes(t, span, map[string]any{key: want})
+	}
+
+	var details map[string]any
+	for _, e := range span.Events {
+		if e.Name == vector.ExpectedSpan.Events[0].Name {
+			details = eventAttrs(e)
+		}
+	}
+	require.NotNil(t, details, "content capture is on, so the details event is recorded")
+	assert.Equal(t, errorType, details["error.type"])
+	assert.Contains(t, details, "gen_ai.input.messages")
+	assert.NotContains(t, details, "gen_ai.output.messages", "a failed call has no output")
+
+	for _, m := range vector.ExpectedMetrics {
+		if m.EveryRecord == nil {
+			continue
+		}
+		want := map[string]any{}
+		for key, value := range m.EveryRecord.Attrs {
+			want[key] = value
+		}
+		want["error.type"] = errorType
+		total := metricCount(t, rec.metrics, m.Name, nil)
+		require.Positive(t, total, "%s is recorded for the failed call", m.Name)
+		assert.Equal(t, total, metricCount(t, rec.metrics, m.Name, want),
+			"every %s record carries the vector attributes and error.type", m.Name)
+		if m.EveryRecord.Value != nil {
+			assert.Equal(t, *m.EveryRecord.Value, metricTotal(t, rec.metrics, m.Name, want), m.Name)
+		} else {
+			assert.Positive(t, metricTotal(t, rec.metrics, m.Name, want), m.Name)
+		}
+	}
+
+	counters := make([]expectedMetric, 0, len(vector.ExpectedMetrics))
+	for _, m := range vector.ExpectedMetrics {
+		counters = append(counters, m.expectedMetric)
+	}
+	retry := vectorMetric(t, counters, "base14.gen_ai.retry.count")
+	assert.Equal(t, retry.Value, metricTotal(t, rec.metrics, "base14.gen_ai.retry.count", nil))
+	errorCount := vectorMetric(t, counters, "base14.gen_ai.error.count")
+	assert.Equal(t, errorCount.Value, metricTotal(t, rec.metrics, "base14.gen_ai.error.count",
+		map[string]any{"gen_ai.provider.name": vector.Setup.Provider, "error.type": errorType}))
+
+	for _, n := range vector.NotExpected {
+		assert.False(t, metricExists(t, rec.metrics, n.Metric), "%s is not recorded", n.Metric)
+	}
+	assertUsageCounters(t, rec.metrics, vector.ExpectedUsageCounters)
+}
+
+func TestChatZeroOutputTokensVector(t *testing.T) {
+	var vector struct {
+		Input struct {
+			Provider    string  `json:"provider"`
+			Model       string  `json:"model"`
+			Prompt      string  `json:"prompt"`
+			System      string  `json:"system"`
+			Temperature float64 `json:"temperature"`
+			MaxTokens   int     `json:"max_tokens"`
+		} `json:"input"`
+		MockResponse    mockResponse `json:"mock_response"`
+		ExpectedSpan    expectedSpan `json:"expected_span"`
+		ExpectedMetrics []struct {
+			Name    string `json:"name"`
+			Records []struct {
+				Value float64        `json:"value"`
+				Attrs map[string]any `json:"attrs"`
+			} `json:"records"`
+		} `json:"expected_metrics"`
+		ExpectedUsageCounters []expectedUsageCounter `json:"expected_usage_counters"`
+	}
+	loadVector(t, "chat-zero-output-tokens.json", &vector)
+
+	primary := providerFor(t, vector.Input.Provider, vector.MockResponse.response())
+	client, rec := newTestClient(t, primary, nil)
+	_, err := client.Generate(context.Background(), GenerateRequest{
+		Model:       vector.Input.Model,
+		System:      vector.Input.System,
+		Prompt:      vector.Input.Prompt,
+		Temperature: vector.Input.Temperature,
+		MaxTokens:   vector.Input.MaxTokens,
+	})
+	require.NoError(t, err)
+
+	span := rec.span(t, vector.ExpectedSpan.Name)
+	assert.NotEqual(t, codes.Error, span.Status.Code)
+	assertSpanAttributes(t, span, vector.ExpectedSpan.Attributes)
+
+	for _, m := range vector.ExpectedMetrics {
+		for _, record := range m.Records {
+			assert.Equal(t, uint64(1), metricCount(t, rec.metrics, m.Name, record.Attrs), m.Name)
+			assert.Equal(t, record.Value, metricTotal(t, rec.metrics, m.Name, record.Attrs), m.Name)
+		}
+	}
+	assertUsageCounters(t, rec.metrics, vector.ExpectedUsageCounters)
 }
 
 func vectorMetric(t *testing.T, metrics []expectedMetric, name string) expectedMetric {

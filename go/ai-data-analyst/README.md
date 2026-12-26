@@ -100,6 +100,10 @@ Every question produces a trace with:
 | `gen_ai.client.inference.operation.input_tokens` | Histogram | Input tokens per call, recorded on success and failure (0 when the call failed). |
 | `gen_ai.client.inference.operation.output_tokens` | Histogram | Output tokens per call, recorded on success and failure (0 when the call failed). |
 | `gen_ai.client.inference.duration` | Histogram | LLM call duration, recorded on success and failure. |
+| `gen_ai.client.inference.usage.input_tokens` | Counter | Input tokens the provider reported, with `gen_ai.token.modality=unknown`. Only positive counts are added, so a failed call adds nothing. |
+| `gen_ai.client.inference.usage.output_tokens` | Counter | Output tokens the provider reported, with `gen_ai.token.modality=unknown`. Only positive counts are added. |
+| `gen_ai.client.inference.usage.cache_read.input_tokens` | Counter | Cached input tokens, when an OpenAI-compatible provider reports them. |
+| `gen_ai.client.inference.usage.reasoning.output_tokens` | Counter | Reasoning tokens, when an OpenAI-compatible provider reports them. |
 | `base14.gen_ai.cost` | Counter | Cost in USD from `_shared/pricing.json`. |
 | `base14.gen_ai.retry.count` | Counter | Retry attempts, excluding the initial attempt. |
 | `base14.gen_ai.fallback.count` | Counter | Provider switches. |
@@ -115,9 +119,12 @@ HTTP metrics come from otelhttp: request duration and request and response body 
 ### Events
 
 One `gen_ai.client.inference.operation.details` event per LLM call carries the prompt and the
-completion. It replaces the two per-message events the semconv removed, and it is emitted only when
-`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`. Content is PII-scrubbed and truncated:
-1000 characters for the input, 500 for the system instructions, 2000 for the output.
+completion. It is emitted only when `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`. The
+event carries `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` and, for a
+failed call, `error.type`. `gen_ai.input.messages`, `gen_ai.system_instructions` and
+`gen_ai.output.messages` are structured values (lists of messages with typed parts), and a failed
+call has no `gen_ai.output.messages`. Each text value is PII-scrubbed and truncated: 1000 characters
+for the input, 500 for the system instructions, 2000 for the output.
 
 The `output_guardrails` span emits one `gen_ai.evaluation.result` event per SQL check, carrying
 `gen_ai.evaluation.name`, `gen_ai.evaluation.score.value` and `gen_ai.evaluation.score.label`, plus

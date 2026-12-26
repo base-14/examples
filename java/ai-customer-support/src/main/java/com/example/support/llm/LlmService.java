@@ -7,7 +7,6 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
-import io.opentelemetry.api.metrics.DoubleHistogram;
 import io.opentelemetry.api.metrics.LongCounter;
 
 import org.slf4j.Logger;
@@ -15,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
@@ -28,13 +28,14 @@ import org.springframework.stereotype.Service;
 import com.example.support.config.AppConfig;
 import com.example.support.telemetry.ConversationScope;
 import com.example.support.telemetry.GenAi;
+import com.example.support.telemetry.InferenceMetrics;
 import com.example.support.telemetry.Telemetry;
 
 /**
  * Calls the chat model with retry and provider fallback. Spring AI's chat observation
- * produces the {@code chat {model}} span; this class times each model call as
- * {@code gen_ai.client.inference.duration} and adds the retry, fallback and error
- * metrics that sit outside a single model call.
+ * produces the {@code chat {model}} span; this class records the inference duration,
+ * token histograms and usage counters for each model call, and adds the retry, fallback
+ * and error metrics that sit outside a single model call.
  */
 @Service
 public class LlmService {
@@ -53,7 +54,7 @@ public class LlmService {
     private final Pricing pricing;
     private final ConversationScope conversations;
     private final ToolCallingManager toolCallingManager;
-    private final DoubleHistogram inferenceDuration;
+    private final InferenceMetrics inferenceMetrics;
     private final LongCounter retryCounter;
     private final LongCounter fallbackCounter;
     private final LongCounter errorCounter;
@@ -77,11 +78,7 @@ public class LlmService {
             config.fallbackProvider(), config.fallbackModel());
 
         var meter = telemetry.meter();
-        this.inferenceDuration = meter.histogramBuilder(GenAi.INFERENCE_DURATION_METRIC)
-            .setUnit("s")
-            .setDescription("GenAI client inference operation duration")
-            .setExplicitBucketBoundariesAdvice(GenAi.DURATION_BUCKETS)
-            .build();
+        this.inferenceMetrics = new InferenceMetrics(meter);
         this.retryCounter = meter.counterBuilder(GenAi.RETRY_METRIC)
             .setUnit("{retry}")
             .setDescription("Retry attempts, excluding the initial attempt")
@@ -234,22 +231,30 @@ public class LlmService {
     }
 
     private ChatResponse timedCall(ChatModel chatModel, Prompt prompt, String provider, String model) {
+        Attributes call = Attributes.of(
+            AttributeKey.stringKey(GenAi.OPERATION_NAME), "chat",
+            AttributeKey.stringKey(GenAi.PROVIDER_NAME), provider,
+            AttributeKey.stringKey(GenAi.REQUEST_MODEL), model);
         long start = System.nanoTime();
+        ChatResponse response;
         try {
-            ChatResponse response = chatModel.call(prompt);
-            inferenceDuration.record(elapsedSeconds(start), Attributes.of(
-                AttributeKey.stringKey(GenAi.OPERATION_NAME), "chat",
-                AttributeKey.stringKey(GenAi.PROVIDER_NAME), provider,
-                AttributeKey.stringKey(GenAi.REQUEST_MODEL), model));
-            return response;
+            response = chatModel.call(prompt);
         } catch (RuntimeException e) {
-            inferenceDuration.record(elapsedSeconds(start), Attributes.of(
-                AttributeKey.stringKey(GenAi.OPERATION_NAME), "chat",
-                AttributeKey.stringKey(GenAi.PROVIDER_NAME), provider,
-                AttributeKey.stringKey(GenAi.REQUEST_MODEL), model,
-                AttributeKey.stringKey(GenAi.ERROR_TYPE), errorType(e)));
+            inferenceMetrics.recordFailure(call, elapsedSeconds(start), errorType(e));
             throw e;
         }
+        double seconds = elapsedSeconds(start);
+        var usage = response.getMetadata().getUsage();
+        inferenceMetrics.recordResponse(call, seconds, tokens(usage, true), tokens(usage, false));
+        return response;
+    }
+
+    private static long tokens(Usage usage, boolean input) {
+        if (usage == null) {
+            return 0;
+        }
+        Integer count = input ? usage.getPromptTokens() : usage.getCompletionTokens();
+        return count != null ? count : 0;
     }
 
     /**

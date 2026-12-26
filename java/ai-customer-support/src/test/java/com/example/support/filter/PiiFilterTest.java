@@ -51,6 +51,12 @@ class PiiFilterTest {
             Arguments.of("Call 555-123-4567", "Call [REDACTED]"),
             Arguments.of("Phone: (555)123-4567", "Phone: [REDACTED]"),
             Arguments.of("Reach me at 5551234567", "Reach me at [REDACTED]"),
+            Arguments.of("Shipment 1Z999AA10123456784, call 555-123-4567",
+                "Shipment 1Z999AA10123456784, call [REDACTED]"),
+
+            // IPv4
+            Arguments.of("Login from 192.168.7.9 failed", "Login from [REDACTED] failed"),
+            Arguments.of("Server 10.9.8.7.", "Server [REDACTED]."),
 
             // Multiple PII types
             Arguments.of("Email john@test.com, SSN 111-22-3333, card 4000-0000-0000-0000",
@@ -71,9 +77,26 @@ class PiiFilterTest {
     }
 
     @Test
+    void leavesTrackingNumbersUnchanged() {
+        String tracking = "Tracking: 1Z999AA10123456784 and ORD-5551234567";
+        assertEquals(tracking, filter.scrub(tracking));
+    }
+
+    @Test
     void leavesCleanTextUnchanged() {
         String clean = "Order ORD-12345 has been shipped. Tracking: TRK-ABC123";
         assertEquals(clean, filter.scrub(clean));
+    }
+
+    @Test
+    void leavesIpv4LookalikesUnchanged() {
+        String text = "Octet 256.1.1.1, release v1.2.3.4 and build 1.2.3.4.5";
+        assertEquals(text, filter.scrub(text));
+    }
+
+    @Test
+    void containsPiiDetectsIpv4() {
+        assertEquals(java.util.List.of("ip"), filter.detect("from 172.16.4.5"));
     }
 
     @Test

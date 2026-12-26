@@ -9,17 +9,24 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import com.example.support.filter.PiiFilter;
 import com.example.support.llm.LlmResponse;
+import com.example.support.llm.LlmService;
 import com.example.support.model.IntentResult;
 import com.example.support.model.IntentResult.Intent;
 import com.example.support.telemetry.TestOtel;
 
+import io.opentelemetry.api.common.AttributeKey;
+
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class IntentClassifierTest {
 
     private final TestOtel otel = new TestOtel();
-    private final IntentClassifier classifier = new IntentClassifier(null, otel.telemetry());
+    private final IntentClassifier classifier = new IntentClassifier(null, otel.telemetry(), new PiiFilter());
 
     @AfterEach
     void tearDown() {
@@ -94,6 +101,23 @@ class IntentClassifierTest {
         assertEquals(Intent.QUERY, result.intent());
         assertEquals(0.3, result.confidence(), 0.01);
         assertEquals("parse_error", result.subCategory());
+    }
+
+    @Test
+    void entitiesAttributeKeepsIdsAndRedactsPii() {
+        LlmService llm = mock(LlmService.class);
+        String json = """
+            {"intent": "QUERY", "confidence": 0.9, "sub_category": "order_status",
+             "entities": ["carol@example.com", "172.16.4.5", "ORD-10001"]}
+            """;
+        when(llm.generateFast(anyString(), anyString()))
+            .thenReturn(new LlmResponse(json, "gpt-4.1-mini", "openai", 40, 25, 0.001, "stop"));
+
+        new IntentClassifier(llm, otel.telemetry(), new PiiFilter()).classify("where is my order");
+
+        String entities = otel.spans().getFirst().getAttributes()
+            .get(AttributeKey.stringKey("base14.support.entities"));
+        assertEquals("[REDACTED],[REDACTED],ORD-10001", entities);
     }
 
     @Test

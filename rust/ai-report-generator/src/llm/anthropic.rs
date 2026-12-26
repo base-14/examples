@@ -129,6 +129,8 @@ impl Provider for AnthropicProvider {
             cost_usd: 0.0,
             finish_reason: resp.stop_reason.unwrap_or_default(),
             provider: String::new(),
+            cache_read_input_tokens: 0,
+            reasoning_output_tokens: 0,
         })
     }
 }

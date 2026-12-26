@@ -195,9 +195,9 @@ tokens differ from extraction tokens.
 | HTTP server | Hono `requestMetrics` middleware | Custom | `http.server.request.duration`, `http.server.request.count` per method, path and status |
 | Database | `@opentelemetry/instrumentation-pg` | Auto | Query spans with SQL and duration |
 | LLM calls | `LanguageModelV4Middleware` | Custom | `chat {model}` CLIENT spans with GenAI semconv attributes, retry and cost |
-| Embeddings | `src/llm/embeddings.ts` | Custom | `embeddings {model}` CLIENT spans with token usage and cost, plus operation duration |
-| Retrieval | `src/llm/retrieval.ts` | Custom | `retrieval contract_chunks` CLIENT spans around the pgvector lookup |
-| LLM metrics | `src/llm/instruments.ts` | Custom | Input and output tokens, inference duration, operation duration, cost, retry count, fallback count, error count |
+| Embeddings | `src/llm/embeddings.ts` | Custom | `embeddings {model}` CLIENT spans with token usage and cost, plus embeddings duration and input tokens |
+| Retrieval | `src/llm/retrieval.ts` | Custom | `retrieval contract_chunks` CLIENT spans around the pgvector lookup, plus retrieval duration |
+| LLM metrics | `src/llm/instruments.ts` | Custom | Token histograms, token usage counters, inference, embeddings and retrieval duration, cost, retry count, fallback count, error count |
 | Pipeline stages | `orchestrator.ts` | Custom | `pipeline_stage {name}` child spans with stage-specific attributes |
 | Logs | `@opentelemetry/sdk-logs` | Custom | OTLP log export correlated with the active trace via `trace_id` and `span_id` |
 
@@ -231,10 +231,15 @@ Token counts sit on the `chat {model}` span only. Pipeline stage spans carry sta
 `base14.gen_ai.usage.input_tokens` and `base14.gen_ai.usage.output_tokens`.
 
 One span event per call, `gen_ai.client.inference.operation.details`, carries
-`gen_ai.input.messages` (1000 chars), `gen_ai.output.messages` (2000) and
-`gen_ai.system_instructions` (500, omitted when empty). It is emitted only when
-`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`, and the content is PII-scrubbed by
-`src/llm/scrub.ts` first. The default is off.
+`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `error.type` when the call
+failed, and the content attributes `gen_ai.input.messages`, `gen_ai.output.messages` (omitted on a
+failed call) and `gen_ai.system_instructions` (omitted when empty). The content follows the semconv
+message structure (roles, text parts, tool calls and tool responses) and is recorded as a JSON
+string, since OTel JS span event attributes take only simple values. Each text value, tool argument
+string and tool response string is PII-scrubbed by `src/llm/scrub.ts` and capped before
+serialization: 1000 characters for input, 2000 for output and 500 for system instructions. The
+event is emitted only when `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`. The default
+is off.
 
 ### Metrics
 
@@ -243,7 +248,14 @@ One span event per call, `gen_ai.client.inference.operation.details`, carries
 | `gen_ai.client.inference.operation.input_tokens` | Histogram | Input tokens per chat call, recorded as 0 with `error.type` when the call fails |
 | `gen_ai.client.inference.operation.output_tokens` | Histogram | Output tokens per chat call, recorded as 0 with `error.type` when the call fails |
 | `gen_ai.client.inference.duration` | Histogram | Chat call duration per provider and model, with `error.type` on failure |
-| `gen_ai.client.operation.duration` | Histogram | Embedding call duration per provider and model, with `error.type` on failure |
+| `gen_ai.client.inference.usage.input_tokens` | Counter | Input tokens used, with `gen_ai.token.modality=unknown`; only positive counts are added |
+| `gen_ai.client.inference.usage.output_tokens` | Counter | Output tokens used, with `gen_ai.token.modality=unknown`; only positive counts are added |
+| `gen_ai.client.inference.usage.cache_read.input_tokens` | Counter | Input tokens read from the provider cache, when the provider reports them |
+| `gen_ai.client.inference.usage.cache_write.input_tokens` | Counter | Input tokens written to the provider cache, when the provider reports them |
+| `gen_ai.client.inference.usage.reasoning.output_tokens` | Counter | Reasoning output tokens, when the provider reports them |
+| `gen_ai.client.embeddings.duration` | Histogram | Embedding call duration per provider and model, with `error.type` on failure |
+| `gen_ai.client.embeddings.operation.input_tokens` | Histogram | Input tokens per embedding call, recorded as 0 with `error.type` when the call fails |
+| `gen_ai.retrieval.duration` | Histogram | pgvector lookup duration, with `error.type` on failure |
 | `base14.gen_ai.cost` | Counter | Cost in USD per model |
 | `base14.gen_ai.retry.count` | Counter | Retry attempts, excluding the initial attempt |
 | `base14.gen_ai.fallback.count` | Counter | Fallback activations per primary provider |
@@ -266,9 +278,10 @@ exhausted. The switch adds a `provider_fallback` event and `gen_ai.fallback.trig
 calling span and increments `base14.gen_ai.fallback.count`. The calling span is not marked ERROR,
 because the operation still succeeded.
 
-`tests/llm/middleware.test.ts` covers the retry loop, the content-capture gate and the pricing
-fallback. `tests/llm/vectors.test.ts` drives the three shared vectors in `_shared/test-vectors`
-through the same wrappers and asserts what reaches the in-memory span and metric exporters.
+`tests/llm/middleware.test.ts` covers the retry loop, the content-capture gate, scrubbing of
+structured content, the usage counters and the pricing fallback. `tests/llm/vectors.test.ts`
+drives the five shared vectors in `_shared/test-vectors` through the same wrappers and asserts
+what reaches the in-memory span and metric exporters, including the usage counter data points.
 
 ---
 
@@ -366,7 +379,7 @@ src/
 tests/
 ├── telemetry.ts            # In-memory span and metric exporters for the tests
 ├── llm/middleware.test.ts  # Retry, fallback, content capture, pricing  ⭐
-├── llm/vectors.test.ts     # The three _shared/test-vectors cases  ⭐
+├── llm/vectors.test.ts     # The five _shared/test-vectors cases  ⭐
 ├── pipeline/               # Orchestrator, extract, score, summarize, ingest, router
 └── routes/                 # contracts, search HTTP handler tests
 

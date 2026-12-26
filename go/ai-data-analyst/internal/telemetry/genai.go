@@ -16,6 +16,11 @@ type GenAIMetrics struct {
 	FallbackCount     metric.Int64Counter
 	ErrorCount        metric.Int64Counter
 
+	UsageInputTokens     metric.Int64Counter
+	UsageOutputTokens    metric.Int64Counter
+	UsageCacheReadTokens metric.Int64Counter
+	UsageReasoningTokens metric.Int64Counter
+
 	QuestionDuration   metric.Float64Histogram
 	SQLValid           metric.Int64Counter
 	QueryRows          metric.Float64Histogram
@@ -31,7 +36,7 @@ var (
 func NewGenAIMetrics(m metric.Meter) (*GenAIMetrics, error) {
 	inputTokens, err := m.Int64Histogram("gen_ai.client.inference.operation.input_tokens",
 		metric.WithUnit("{token}"),
-		metric.WithDescription("Input tokens per inference call"),
+		metric.WithDescription("Input tokens per inference call; 0 when no response was received or it had no usage"),
 		metric.WithExplicitBucketBoundaries(tokenBuckets...),
 	)
 	if err != nil {
@@ -40,7 +45,7 @@ func NewGenAIMetrics(m metric.Meter) (*GenAIMetrics, error) {
 
 	outputTokens, err := m.Int64Histogram("gen_ai.client.inference.operation.output_tokens",
 		metric.WithUnit("{token}"),
-		metric.WithDescription("Output tokens per inference call"),
+		metric.WithDescription("Output tokens per inference call; 0 when no response was received or it had no usage"),
 		metric.WithExplicitBucketBoundaries(tokenBuckets...),
 	)
 	if err != nil {
@@ -51,6 +56,38 @@ func NewGenAIMetrics(m metric.Meter) (*GenAIMetrics, error) {
 		metric.WithUnit("s"),
 		metric.WithDescription("Wall-clock duration of an inference call"),
 		metric.WithExplicitBucketBoundaries(durationBuckets...),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	usageInputTokens, err := m.Int64Counter("gen_ai.client.inference.usage.input_tokens",
+		metric.WithUnit("{token}"),
+		metric.WithDescription("Input tokens used, including cached tokens"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	usageOutputTokens, err := m.Int64Counter("gen_ai.client.inference.usage.output_tokens",
+		metric.WithUnit("{token}"),
+		metric.WithDescription("Output tokens used, including reasoning tokens"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	usageCacheReadTokens, err := m.Int64Counter("gen_ai.client.inference.usage.cache_read.input_tokens",
+		metric.WithUnit("{token}"),
+		metric.WithDescription("Input tokens served from a provider-managed cache, a subset of usage.input_tokens"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	usageReasoningTokens, err := m.Int64Counter("gen_ai.client.inference.usage.reasoning.output_tokens",
+		metric.WithUnit("{token}"),
+		metric.WithDescription("Output tokens used for reasoning, a subset of usage.output_tokens"),
 	)
 	if err != nil {
 		return nil, err
@@ -129,9 +166,15 @@ func NewGenAIMetrics(m metric.Meter) (*GenAIMetrics, error) {
 	}
 
 	return &GenAIMetrics{
-		InputTokens:        inputTokens,
-		OutputTokens:       outputTokens,
-		InferenceDuration:  inferenceDuration,
+		InputTokens:       inputTokens,
+		OutputTokens:      outputTokens,
+		InferenceDuration: inferenceDuration,
+
+		UsageInputTokens:     usageInputTokens,
+		UsageOutputTokens:    usageOutputTokens,
+		UsageCacheReadTokens: usageCacheReadTokens,
+		UsageReasoningTokens: usageReasoningTokens,
+
 		Cost:               cost,
 		RetryCount:         retryCount,
 		FallbackCount:      fallbackCount,
@@ -176,6 +219,37 @@ func (g *GenAIMetrics) RecordInference(ctx context.Context, a CallAttrs, seconds
 	g.InferenceDuration.Record(ctx, seconds, opt)
 	g.InputTokens.Record(ctx, int64(inputTokens), opt)
 	g.OutputTokens.Record(ctx, int64(outputTokens), opt)
+}
+
+// TokenUsage is the token counts a provider reported for one call. Zero
+// means the provider reported none.
+type TokenUsage struct {
+	InputTokens           int
+	OutputTokens          int
+	CacheReadInputTokens  int
+	ReasoningOutputTokens int
+}
+
+// RecordUsage adds the reported token counts to the usage counters. Only
+// strictly positive counts are added. Providers report totals without a
+// per-modality breakdown, so gen_ai.token.modality is "unknown". The
+// reasoning counter carries no modality.
+func (g *GenAIMetrics) RecordUsage(ctx context.Context, a CallAttrs, usage TokenUsage) {
+	attrs := a.keyValues()
+	withModality := metric.WithAttributes(append(attrs, attribute.String("gen_ai.token.modality", "unknown"))...)
+
+	if usage.InputTokens > 0 {
+		g.UsageInputTokens.Add(ctx, int64(usage.InputTokens), withModality)
+	}
+	if usage.OutputTokens > 0 {
+		g.UsageOutputTokens.Add(ctx, int64(usage.OutputTokens), withModality)
+	}
+	if usage.CacheReadInputTokens > 0 {
+		g.UsageCacheReadTokens.Add(ctx, int64(usage.CacheReadInputTokens), withModality)
+	}
+	if usage.ReasoningOutputTokens > 0 {
+		g.UsageReasoningTokens.Add(ctx, int64(usage.ReasoningOutputTokens), metric.WithAttributes(attrs...))
+	}
 }
 
 func (g *GenAIMetrics) RecordCost(ctx context.Context, a CallAttrs, costUSD float64) {

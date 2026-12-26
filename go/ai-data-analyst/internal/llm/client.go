@@ -95,7 +95,7 @@ func (c *Client) chat(ctx context.Context, provider Provider, req GenerateReques
 		span.SetStatus(codes.Error, err.Error())
 		c.Metrics.RecordError(ctx, call, errorType)
 		c.Metrics.RecordInference(ctx, call, duration, 0, 0, errorType)
-		c.emitContentEvent(span, req, nil)
+		c.emitDetailsEvent(span, call, req, nil, errorType)
 		return nil, err
 	}
 
@@ -115,8 +115,14 @@ func (c *Client) chat(ctx context.Context, provider Provider, req GenerateReques
 	}
 
 	c.Metrics.RecordInference(ctx, call, duration, resp.InputTokens, resp.OutputTokens, "")
+	c.Metrics.RecordUsage(ctx, call, telemetry.TokenUsage{
+		InputTokens:           resp.InputTokens,
+		OutputTokens:          resp.OutputTokens,
+		CacheReadInputTokens:  resp.CacheReadInputTokens,
+		ReasoningOutputTokens: resp.ReasoningOutputTokens,
+	})
 	c.Metrics.RecordCost(ctx, call, resp.CostUSD)
-	c.emitContentEvent(span, req, resp)
+	c.emitDetailsEvent(span, call, req, resp, "")
 
 	return resp, nil
 }
@@ -168,22 +174,48 @@ func (c *Client) recordFallback(ctx context.Context, err error) {
 	c.Metrics.RecordFallback(ctx, from, to, errorType)
 }
 
-func (c *Client) emitContentEvent(span trace.Span, req GenerateRequest, resp *GenerateResponse) {
+// emitDetailsEvent records the gen_ai.client.inference.operation.details
+// event with structured, scrubbed content. Each text value is capped on its
+// own. Nothing is recorded when content capture is off.
+func (c *Client) emitDetailsEvent(span trace.Span, call telemetry.CallAttrs, req GenerateRequest, resp *GenerateResponse, errorType string) {
 	if !c.CaptureContent {
 		return
 	}
 
 	attrs := []attribute.KeyValue{
-		attribute.String("gen_ai.input.messages", scrubAndTruncate(req.Prompt, promptMaxChars)),
+		attribute.String("gen_ai.operation.name", "chat"),
+		attribute.String("gen_ai.provider.name", call.Provider),
+		attribute.String("gen_ai.request.model", call.Model),
+		attribute.Slice("gen_ai.input.messages", attribute.MapValue(
+			attribute.String("role", "user"),
+			attribute.Slice("parts", textPart(scrubAndTruncate(req.Prompt, promptMaxChars))),
+		)),
+	}
+	if errorType != "" {
+		attrs = append(attrs, attribute.String("error.type", errorType))
 	}
 	if system := scrubAndTruncate(req.System, systemMaxChars); system != "" {
-		attrs = append(attrs, attribute.String("gen_ai.system_instructions", system))
+		attrs = append(attrs, attribute.Slice("gen_ai.system_instructions", textPart(system)))
 	}
 	if resp != nil {
-		attrs = append(attrs, attribute.String("gen_ai.output.messages", scrubAndTruncate(resp.Content, completionMaxChars)))
+		message := []attribute.KeyValue{
+			attribute.String("role", "assistant"),
+			attribute.Slice("parts", textPart(scrubAndTruncate(resp.Content, completionMaxChars))),
+		}
+		if resp.FinishReason != "" {
+			message = append(message, attribute.String("finish_reason", resp.FinishReason))
+		}
+		attrs = append(attrs, attribute.Slice("gen_ai.output.messages", attribute.MapValue(message...)))
 	}
 
 	span.AddEvent("gen_ai.client.inference.operation.details", trace.WithAttributes(attrs...))
+}
+
+func textPart(content string) attribute.Value {
+	return attribute.MapValue(
+		attribute.String("type", "text"),
+		attribute.String("content", content),
+	)
 }
 
 func classifyError(err error) string {

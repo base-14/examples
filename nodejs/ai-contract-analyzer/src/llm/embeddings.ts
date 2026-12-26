@@ -2,12 +2,18 @@
  * Embedding calls wrapped in an `embeddings {model}` CLIENT span.
  *
  * Every embedding in the app goes through here: the pipeline's embed stage,
- * the semantic search route and the per-contract query route.
+ * the semantic search route and the per-contract query route. Each call records
+ * `gen_ai.client.embeddings.duration` and `gen_ai.client.embeddings.operation.input_tokens`.
  */
 import { SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { embedMany } from "ai";
 import { getEmbeddingModel } from "../providers.ts";
-import { costCounter, errorCounter, opDurationHistogram } from "./instruments.ts";
+import {
+  costCounter,
+  embeddingsDurationHistogram,
+  embeddingsInputTokensHistogram,
+  errorCounter,
+} from "./instruments.ts";
 
 const tracer = trace.getTracer("ai-contract-analyzer");
 
@@ -49,7 +55,8 @@ export async function embedValues(values: string[]): Promise<EmbedOutcome> {
         span.setAttribute("base14.gen_ai.cost_usd", costUsd);
 
         costCounter.add(costUsd, metricAttrs);
-        opDurationHistogram.record((Date.now() - startMs) / 1000, metricAttrs);
+        embeddingsInputTokensHistogram.record(usage.tokens ?? 0, metricAttrs);
+        embeddingsDurationHistogram.record((Date.now() - startMs) / 1000, metricAttrs);
 
         span.end();
         return { embeddings, tokens: usage.tokens, costUsd };
@@ -65,10 +72,9 @@ export async function embedValues(values: string[]): Promise<EmbedOutcome> {
           "gen_ai.request.model": descriptor.modelId,
           "error.type": type,
         });
-        opDurationHistogram.record((Date.now() - startMs) / 1000, {
-          ...metricAttrs,
-          "error.type": type,
-        });
+        const failedAttrs = { ...metricAttrs, "error.type": type };
+        embeddingsInputTokensHistogram.record(0, failedAttrs);
+        embeddingsDurationHistogram.record((Date.now() - startMs) / 1000, failedAttrs);
 
         span.end();
         throw err;

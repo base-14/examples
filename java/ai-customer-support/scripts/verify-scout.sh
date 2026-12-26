@@ -239,6 +239,8 @@ if [ "${SKIP_LOG_CHECK:-0}" = "0" ]; then
     if [ "${OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT:-false}" = "true" ]; then
       warn_log  "Event: gen_ai.client.inference.operation.details" \
                 "gen_ai.client.inference.operation.details" "$LOGS_FILE"
+      warn_log  "Attr: gen_ai.input.messages (structured)" "gen_ai.input.messages: Slice" "$LOGS_FILE"
+      warn_log  "Attr: gen_ai.output.messages (structured)" "gen_ai.output.messages: Slice" "$LOGS_FILE"
       warn_log  "Attr: gen_ai.tool.call.arguments"   "gen_ai.tool.call.arguments" "$LOGS_FILE"
       warn_log  "Attr: gen_ai.tool.call.result"      "gen_ai.tool.call.result"    "$LOGS_FILE"
     else
@@ -249,10 +251,44 @@ if [ "${SKIP_LOG_CHECK:-0}" = "0" ]; then
     echo "  $(dim "--- Error Telemetry ---")"
     warn_log  "Attr: error.type (on error spans)"   "error.type"              "$LOGS_FILE"
 
-    # GenAI Metrics
-    echo "  $(dim "--- GenAI Metrics ---")"
-    warn_log  "Metric: gen_ai.client.token.usage"        "gen_ai.client.token.usage"        "$LOGS_FILE"
-    warn_log  "Metric: gen_ai.client.inference.duration" "gen_ai.client.inference.duration" "$LOGS_FILE"
+    # GenAI Metrics written by this app, per _shared/llm-gateway-contract.yaml
+    echo "  $(dim "--- GenAI Metrics (this app) ---")"
+    warn_log  "Metric: gen_ai.client.inference.duration" "Name *: gen_ai.client.inference.duration" "$LOGS_FILE"
+    warn_log  "Metric: gen_ai.client.inference.operation.input_tokens" \
+              "Name *: gen_ai.client.inference.operation.input_tokens" "$LOGS_FILE"
+    warn_log  "Metric: gen_ai.client.inference.operation.output_tokens" \
+              "Name *: gen_ai.client.inference.operation.output_tokens" "$LOGS_FILE"
+    warn_log  "Metric: gen_ai.client.inference.usage.input_tokens" \
+              "Name *: gen_ai.client.inference.usage.input_tokens" "$LOGS_FILE"
+    warn_log  "Metric: gen_ai.client.inference.usage.output_tokens" \
+              "Name *: gen_ai.client.inference.usage.output_tokens" "$LOGS_FILE"
+    warn_log  "Attr: gen_ai.token.modality"              "gen_ai.token.modality"            "$LOGS_FILE"
+    warn_log  "Metric: gen_ai.retrieval.duration"        "Name *: gen_ai.retrieval.duration" "$LOGS_FILE"
+
+    # Spring AI records its own token counter and observation timer under its own names.
+    echo "  $(dim "--- GenAI Metrics (Spring AI) ---")"
+    warn_log  "Metric: gen_ai.client.token.usage"        "Name *: gen_ai.client.token.usage" "$LOGS_FILE"
+    warn_log  "Metric: gen_ai.client.operation"          "Name *: gen_ai.client.operation$" "$LOGS_FILE"
+
+    # Names semconv-genai v0.1.0 does not define, which this app must not write.
+    echo "  $(dim "--- Replaced GenAI Metric Names (should be absent) ---")"
+    REPLACED_CLEAN=1
+    for replaced in gen_ai.client.operation.duration \
+                    gen_ai.client.operation.time_to_first_chunk \
+                    gen_ai.client.operation.time_per_output_chunk \
+                    gen_ai.invoke_workflow.duration; do
+      if grep -q "Name *: ${replaced}$" "$LOGS_FILE" 2>/dev/null; then
+        echo "  $(red "FAIL") Replaced metric name emitted: ${replaced}"
+        FAIL=$((FAIL + 1))
+        REPLACED_CLEAN=0
+      fi
+    done
+    if [ "$REPLACED_CLEAN" = "1" ]; then
+      echo "  $(green "PASS") The replaced GenAI metric names are absent"
+      PASS=$((PASS + 1))
+    fi
+
+    echo "  $(dim "--- Application Metrics ---")"
     warn_log  "Metric: base14.gen_ai.cost"               "Name *: base14.gen_ai.cost"       "$LOGS_FILE"
     warn_log  "Metric: base14.gen_ai.retry.count"        "base14.gen_ai.retry.count"        "$LOGS_FILE"
     warn_log  "Metric: base14.gen_ai.fallback.count"     "base14.gen_ai.fallback.count"     "$LOGS_FILE"
@@ -304,7 +340,7 @@ echo "    [ ] Connection pool behavior visible"
 echo ""
 echo "  $(cyan "Cost & Token Dashboard:")"
 echo "    [ ] Total Cost is non-zero for priced models and 0 for local Ollama models"
-echo "    [ ] Token Usage shows input vs output breakdown by model"
+echo "    [ ] Token Usage shows input vs output breakdown by model (gen_ai.client.inference.usage.*)"
 echo "    [ ] Cost broken down by gen_ai.request.model"
 echo ""
 echo "  $(cyan "Support-Specific Dashboard:")"

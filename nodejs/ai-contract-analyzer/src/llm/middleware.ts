@@ -3,8 +3,9 @@
  *
  * `withSemconv` wraps a LanguageModelV4 so every call runs inside a CLIENT span
  * named `chat {model}`, retries all errors three times with exponential backoff,
- * and records the inference token, inference duration, cost, retry and error
- * instruments. Failed calls record zero tokens and their duration with `error.type`.
+ * and records the inference token histograms, inference duration, usage counters,
+ * cost, retry and error instruments. Failed calls record zero tokens and their
+ * duration with `error.type`. The usage counters take only strictly positive counts.
  *
  * `withFallback` wraps a wrapped model with a second provider. A switch is
  * recorded as a `provider_fallback` event on the calling span, which stays OK.
@@ -23,13 +24,18 @@ import {
   inputTokensHistogram,
   outputTokensHistogram,
   retryCounter,
+  usageCacheReadTokensCounter,
+  usageCacheWriteTokensCounter,
+  usageInputTokensCounter,
+  usageOutputTokensCounter,
+  usageReasoningTokensCounter,
 } from "./instruments.ts";
 import type { ModelPricing, ProviderTarget } from "./provider-target.ts";
-import { scrubPii } from "./scrub.ts";
+import { scrubPii, scrubStrings } from "./scrub.ts";
 
 const tracer = trace.getTracer("ai-contract-analyzer");
 
-// Content capture limits (LLM Gateway Contract §content_capture.truncation)
+// Content capture limits per text value (LLM Gateway Contract §content_capture)
 const TRUNCATE_PROMPT = 1_000;
 const TRUNCATE_COMPLETION = 2_000;
 const TRUNCATE_SYSTEM = 500;
@@ -39,56 +45,139 @@ const MAX_RETRIES = 2; // 3 total attempts
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 10_000;
 
-type GeneratePrompt = Parameters<LanguageModelV4["doGenerate"]>[0]["prompt"];
+type GenerateParams = Parameters<LanguageModelV4["doGenerate"]>[0];
+type GeneratePrompt = GenerateParams["prompt"];
+type GenerateResult = Awaited<ReturnType<LanguageModelV4["doGenerate"]>>;
+type MetricAttrs = Record<string, string>;
+
+type MessagePart =
+  | { type: "text"; content: string }
+  | { type: "tool_call"; id: string; name: string; arguments: unknown }
+  | { type: "tool_call_response"; id: string; response: unknown };
+
+interface ChatMessage {
+  role: string;
+  parts: MessagePart[];
+  finish_reason?: string;
+}
 
 function contentCaptureEnabled(): boolean {
   return process.env.OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT === "true";
-}
-
-function scrubAndTruncate(text: string, max: number): string {
-  return scrubPii(text).slice(0, max);
 }
 
 function errorType(err: unknown): string {
   return (err as Error)?.constructor?.name ?? "UnknownError";
 }
 
-function extractPromptText(prompt: GeneratePrompt): { system: string; user: string } {
-  let system = "";
-  const userParts: string[] = [];
+function textPart(text: string, max: number): MessagePart {
+  return { type: "text", content: scrubPii(text).slice(0, max) };
+}
+
+function toolCallPart(id: string, name: string, args: unknown, max: number): MessagePart {
+  return { type: "tool_call", id, name, arguments: scrubStrings(args, max) };
+}
+
+function parseToolInput(input: string): unknown {
+  try {
+    return JSON.parse(input);
+  } catch {
+    return input;
+  }
+}
+
+function inputMessages(prompt: GeneratePrompt): ChatMessage[] {
+  const messages: ChatMessage[] = [];
   for (const msg of prompt) {
-    if (msg.role === "system") {
-      system = msg.content;
-    } else if (msg.role === "user") {
-      for (const part of msg.content) {
-        if (part.type === "text") userParts.push(part.text);
+    if (msg.role === "system") continue;
+    const parts: MessagePart[] = [];
+    for (const part of msg.content) {
+      if (part.type === "text") {
+        parts.push(textPart(part.text, TRUNCATE_PROMPT));
+      } else if (part.type === "tool-call") {
+        parts.push(toolCallPart(part.toolCallId, part.toolName, part.input, TRUNCATE_PROMPT));
+      } else if (part.type === "tool-result") {
+        const response = "value" in part.output ? part.output.value : part.output;
+        parts.push({
+          type: "tool_call_response",
+          id: part.toolCallId,
+          response: scrubStrings(response, TRUNCATE_PROMPT),
+        });
       }
     }
+    if (parts.length > 0) messages.push({ role: msg.role, parts });
   }
-  return { system, user: userParts.join("\n") };
+  return messages;
+}
+
+function systemInstructions(prompt: GeneratePrompt): MessagePart[] {
+  return prompt
+    .filter((msg) => msg.role === "system" && msg.content)
+    .map((msg) => textPart(msg.content as string, TRUNCATE_SYSTEM));
+}
+
+function outputMessages(result: GenerateResult): ChatMessage[] {
+  const parts: MessagePart[] = [];
+  for (const item of result.content) {
+    if (item.type === "text" && item.text) {
+      parts.push(textPart(item.text, TRUNCATE_COMPLETION));
+    } else if (item.type === "tool-call") {
+      parts.push(
+        toolCallPart(
+          item.toolCallId,
+          item.toolName,
+          parseToolInput(item.input),
+          TRUNCATE_COMPLETION,
+        ),
+      );
+    }
+  }
+  return [{ role: "assistant", parts, finish_reason: result.finishReason.unified }];
 }
 
 /**
- * The single content event per call, replacing the removed per-message events.
- * Emitted only when content capture is switched on.
+ * The single details event per call. Emitted only when content capture is on.
+ * Message content is structured per the semconv schemas and recorded as a JSON
+ * string, since span event attributes take only simple values in OTel JS.
  */
-function emitInferenceEvent(
+function emitDetailsEvent(
   span: Span,
-  prompt: { system: string; user: string },
-  completion: string | undefined,
+  metricAttrs: MetricAttrs,
+  prompt: GeneratePrompt,
+  outcome: { result: GenerateResult } | { errorType: string },
 ): void {
   if (!contentCaptureEnabled()) return;
 
   const attributes: Record<string, string> = {
-    "gen_ai.input.messages": scrubAndTruncate(prompt.user, TRUNCATE_PROMPT),
+    ...metricAttrs,
+    "gen_ai.input.messages": JSON.stringify(inputMessages(prompt)),
   };
-  const systemInstructions = scrubAndTruncate(prompt.system, TRUNCATE_SYSTEM);
-  if (systemInstructions) attributes["gen_ai.system_instructions"] = systemInstructions;
-  if (completion !== undefined) {
-    attributes["gen_ai.output.messages"] = scrubAndTruncate(completion, TRUNCATE_COMPLETION);
+  const system = systemInstructions(prompt);
+  if (system.length > 0) attributes["gen_ai.system_instructions"] = JSON.stringify(system);
+  if ("result" in outcome) {
+    attributes["gen_ai.output.messages"] = JSON.stringify(outputMessages(outcome.result));
+  } else {
+    attributes["error.type"] = outcome.errorType;
   }
 
   span.addEvent("gen_ai.client.inference.operation.details", attributes);
+}
+
+function addPositive(
+  counter: { add: (value: number, attrs: MetricAttrs) => void },
+  value: number | undefined,
+  attrs: MetricAttrs,
+): void {
+  if (value !== undefined && value > 0) counter.add(value, attrs);
+}
+
+/** Add the reported token counts to the usage counters, skipping zero or missing counts. */
+function recordUsage(usage: GenerateResult["usage"], metricAttrs: MetricAttrs): void {
+  const withModality = { ...metricAttrs, "gen_ai.token.modality": "unknown" };
+  addPositive(usageInputTokensCounter, usage.inputTokens.total, withModality);
+  addPositive(usageOutputTokensCounter, usage.outputTokens.total, withModality);
+  addPositive(usageCacheReadTokensCounter, usage.inputTokens.cacheRead, withModality);
+  addPositive(usageCacheWriteTokensCounter, usage.inputTokens.cacheWrite, withModality);
+  addPositive(usageReasoningTokensCounter, usage.outputTokens.reasoning, metricAttrs);
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -103,10 +192,9 @@ export function createSemconvMiddleware(
     specificationVersion: "v4",
     async wrapGenerate({ doGenerate, params, model }) {
       const modelId = model.modelId;
-      const prompt = extractPromptText(params.prompt);
 
       // Sampling-relevant attributes are set at span creation.
-      const metricAttrs = {
+      const metricAttrs: MetricAttrs = {
         "gen_ai.operation.name": "chat",
         "gen_ai.provider.name": target.semconvName,
         "gen_ai.request.model": modelId,
@@ -145,6 +233,7 @@ export function createSemconvMiddleware(
 
               inputTokensHistogram.record(inputTokens, metricAttrs);
               outputTokensHistogram.record(outputTokens, metricAttrs);
+              recordUsage(result.usage, metricAttrs);
 
               const costUsd = pricing
                 ? (inputTokens * pricing.inputCostPerMToken +
@@ -156,11 +245,7 @@ export function createSemconvMiddleware(
 
               inferenceDurationHistogram.record((Date.now() - startMs) / 1000, metricAttrs);
 
-              const completionText = result.content
-                .filter((c): c is { type: "text"; text: string } => c.type === "text")
-                .map((c) => c.text)
-                .join("");
-              emitInferenceEvent(span, prompt, completionText);
+              emitDetailsEvent(span, metricAttrs, params.prompt, { result });
 
               span.end();
               return result;
@@ -202,7 +287,7 @@ export function createSemconvMiddleware(
           outputTokensHistogram.record(0, failedAttrs);
           inferenceDurationHistogram.record((Date.now() - startMs) / 1000, failedAttrs);
 
-          emitInferenceEvent(span, prompt, undefined);
+          emitDetailsEvent(span, metricAttrs, params.prompt, { errorType: type });
 
           span.end();
           throw failure;

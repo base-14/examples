@@ -13,7 +13,7 @@ import io.opentelemetry.api.trace.Span;
 
 import com.example.support.telemetry.GenAi;
 
-/** Redacts email addresses, phone numbers, SSNs and card numbers from free text. */
+/** Redacts email addresses, IPv4 addresses, phone numbers, SSNs and card numbers from free text. */
 @Component
 public class PiiFilter {
 
@@ -30,8 +30,11 @@ public class PiiFilter {
             Pattern.compile("\\b\\d{3}-\\d{2}-\\d{4}\\b")),
         new PiiPattern("credit_card",
             Pattern.compile("\\b\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}\\b")),
+        new PiiPattern("ip",
+            Pattern.compile("(?<!\\d\\.)\\b(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}"
+                + "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\b(?!\\.\\d)")),
         new PiiPattern("phone",
-            Pattern.compile("(?:\\+?1[-.]?)?\\(?\\d{3}\\)?[-.]?\\d{3}[-.]?\\d{4}"))
+            Pattern.compile("(?<![\\w.+-])(?:\\+?1[-.]?)?\\(?\\d{3}\\)?[-.]?\\d{3}[-.]?\\d{4}"))
     );
 
     public String scrub(String text) {

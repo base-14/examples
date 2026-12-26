@@ -49,6 +49,80 @@ func TestGenAIMetricsInit(t *testing.T) {
 	assert.NotNil(t, metrics.RetryCount)
 	assert.NotNil(t, metrics.FallbackCount)
 	assert.NotNil(t, metrics.ErrorCount)
+	assert.NotNil(t, metrics.UsageInputTokens)
+	assert.NotNil(t, metrics.UsageOutputTokens)
+	assert.NotNil(t, metrics.UsageCacheReadTokens)
+	assert.NotNil(t, metrics.UsageReasoningTokens)
+}
+
+// TestRecordUsageAddsPositiveCounts verifies the usage counters take each
+// positive count with gen_ai.token.modality, and the reasoning counter
+// carries no modality.
+func TestRecordUsageAddsPositiveCounts(t *testing.T) {
+	ctx := context.Background()
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(ctx) })
+
+	metrics, err := NewGenAIMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+
+	call := CallAttrs{Provider: "openai", Model: "gpt-4.1", Stage: "generate"}
+	metrics.RecordUsage(ctx, call, TokenUsage{InputTokens: 120, OutputTokens: 45, CacheReadInputTokens: 64, ReasoningOutputTokens: 20})
+
+	collected := collect(t, reader)
+	want := map[string]string{
+		"gen_ai.operation.name": "chat",
+		"gen_ai.provider.name":  "openai",
+		"gen_ai.request.model":  "gpt-4.1",
+	}
+	for name, value := range map[string]int64{
+		"gen_ai.client.inference.usage.input_tokens":            120,
+		"gen_ai.client.inference.usage.output_tokens":           45,
+		"gen_ai.client.inference.usage.cache_read.input_tokens": 64,
+		"gen_ai.client.inference.usage.reasoning.output_tokens": 20,
+	} {
+		m, ok := collected[name]
+		require.True(t, ok, "%s must be recorded", name)
+		assert.Equal(t, "{token}", m.Unit)
+		sum, ok := m.Data.(metricdata.Sum[int64])
+		require.True(t, ok, "%s must be an int64 counter", name)
+		assert.True(t, sum.IsMonotonic)
+		require.Len(t, sum.DataPoints, 1)
+		assert.Equal(t, value, sum.DataPoints[0].Value, name)
+		assertAttrs(t, sum.DataPoints[0].Attributes, want)
+
+		modality, present := sum.DataPoints[0].Attributes.Value(attribute.Key("gen_ai.token.modality"))
+		if name == "gen_ai.client.inference.usage.reasoning.output_tokens" {
+			assert.False(t, present, "%s carries no modality", name)
+		} else {
+			require.True(t, present, "%s carries gen_ai.token.modality", name)
+			assert.Equal(t, "unknown", modality.AsString())
+		}
+	}
+}
+
+// TestRecordUsageSkipsZeroCounts verifies a zero count adds no data point.
+func TestRecordUsageSkipsZeroCounts(t *testing.T) {
+	ctx := context.Background()
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(ctx) })
+
+	metrics, err := NewGenAIMetrics(mp.Meter("test"))
+	require.NoError(t, err)
+
+	metrics.RecordUsage(ctx, CallAttrs{Provider: "ollama", Model: "qwen3.5:9B"}, TokenUsage{InputTokens: 12})
+
+	collected := collect(t, reader)
+	assert.Contains(t, collected, "gen_ai.client.inference.usage.input_tokens")
+	for _, name := range []string{
+		"gen_ai.client.inference.usage.output_tokens",
+		"gen_ai.client.inference.usage.cache_read.input_tokens",
+		"gen_ai.client.inference.usage.reasoning.output_tokens",
+	} {
+		assert.NotContains(t, collected, name, "a zero count adds no %s data point", name)
+	}
 }
 
 // TestGenAIMetricsRecord verifies the recorded metrics carry the OTel GenAI

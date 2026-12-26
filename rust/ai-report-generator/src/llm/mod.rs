@@ -30,6 +30,10 @@ pub struct GenerateResponse {
     pub cost_usd: f64,
     pub finish_reason: String,
     pub provider: String,
+    /// Cached input tokens, a subset of `input_tokens`. 0 when not reported.
+    pub cache_read_input_tokens: u32,
+    /// Reasoning tokens, a subset of `output_tokens`. 0 when not reported.
+    pub reasoning_output_tokens: u32,
 }
 
 #[async_trait::async_trait]
