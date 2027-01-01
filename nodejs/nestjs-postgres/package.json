@@ -70,7 +70,7 @@
   },
   "overrides": {
     "engine.io": "^6.6.12",
-    "@grpc/grpc-js": ">=1.14.5",
+    "@grpc/grpc-js": "^1.14.6",
     "@grpc/proto-loader": {
       "protobufjs": "^8.8.0"
     },
@@ -97,11 +97,11 @@
     "bullmq": {
       "uuid": ">=14.0.0"
     },
-    "minimatch": "^11.0.8",
+    "minimatch": "^11.0.25",
     "browserslist": ">=4.28.7",
     "proxy-addr": ">=2.0.8",
     "gaxios": "^7.3.1",
-    "glob": "^14.0.6",
+    "glob": "^14.0.9",
     "typeorm": {
       "ioredis": "$ioredis"
     },
