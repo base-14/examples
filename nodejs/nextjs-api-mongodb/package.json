@@ -28,10 +28,10 @@
     "@opentelemetry/sdk-node": "0.303.0",
     "@opentelemetry/semantic-conventions": "1.45.0",
     "bcrypt": "6.0.0",
-    "bullmq": "6.9.2",
+    "bullmq": "6.9.13",
     "ioredis": "6.2.0",
     "jsonwebtoken": "9.0.3",
-    "mongoose": "9.13.6",
+    "mongoose": "9.14.2",
     "next": "^16.5.3",
     "pino": "10.4.0",
     "react": "19.3.1",
@@ -64,7 +64,7 @@
     "esbuild": "^0.28.2",
     "eslint": "9.39.5",
     "eslint-config-next": "16.5.3",
-    "tsx": "4.23.16",
+    "tsx": "4.23.18",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   }

@@ -20,7 +20,7 @@
     <!-- Prerelease, pinned exactly per the design. Referenceable and must compile,
          but never exercised: no remote Anthropic call is made anywhere in this example. -->
     <PackageReference Include="Microsoft.Agents.AI.Anthropic" Version="1.29.0" />
-    <PackageReference Include="OllamaSharp" Version="5.5.6" />
+    <PackageReference Include="OllamaSharp" Version="5.5.7" />
     <PackageReference Include="Npgsql" Version="10.0.3" />
     <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
   </ItemGroup>

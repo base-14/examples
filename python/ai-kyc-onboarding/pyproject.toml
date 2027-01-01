@@ -19,11 +19,11 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastapi==0.168.3",
+    "fastapi==0.170.9",
     "uvicorn[standard]==0.58.0",
-    "pydantic-ai-slim[temporal,openai]==2.83.0",
+    "pydantic-ai-slim[temporal,openai]==2.85.0",
     "temporalio[opentelemetry]==1.38.0",
-    "psycopg[binary]==3.3.10",
+    "psycopg[binary]==3.3.11",
     "pyyaml==6.0.5",
     "opentelemetry-sdk==1.46.2",
     "opentelemetry-api==1.46.2",
@@ -38,7 +38,7 @@ dev = [
     "pytest-asyncio==1.5.0",
     "ruff==0.17.8",
     "mypy==2.5.0",
-    "types-pyyaml==6.0.12.20261217",
+    "types-pyyaml==6.0.12.20261230",
 ]
 
 [project.urls]

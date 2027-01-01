@@ -64,9 +64,10 @@ async def health() -> dict[str, str]:
 
 @app.post("/review")
 async def review_content(request: ContentRequest) -> ReviewResult:
+    analyzer: ContentAnalyzer = app.state.analyzer
     try:
         return await asyncio.wait_for(
-            app.state.analyzer.review(request.content, request.content_type),
+            analyzer.review(request.content, request.content_type),
             timeout=settings.request_timeout,
         )
     except TimeoutError as exc:
@@ -80,9 +81,10 @@ async def review_content(request: ContentRequest) -> ReviewResult:
 
 @app.post("/improve")
 async def improve_content(request: ContentRequest) -> ImproveResult:
+    analyzer: ContentAnalyzer = app.state.analyzer
     try:
         return await asyncio.wait_for(
-            app.state.analyzer.improve(request.content, request.content_type),
+            analyzer.improve(request.content, request.content_type),
             timeout=settings.request_timeout,
         )
     except TimeoutError as exc:
@@ -96,9 +98,10 @@ async def improve_content(request: ContentRequest) -> ImproveResult:
 
 @app.post("/score")
 async def score_content(request: ContentRequest) -> ScoreResult:
+    analyzer: ContentAnalyzer = app.state.analyzer
     try:
         return await asyncio.wait_for(
-            app.state.analyzer.score(request.content, request.content_type),
+            analyzer.score(request.content, request.content_type),
             timeout=settings.request_timeout,
         )
     except TimeoutError as exc:
