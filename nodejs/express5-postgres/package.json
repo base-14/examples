@@ -59,7 +59,7 @@
     "qs": ">=6.16.1",
     "esbuild": "^0.28.1",
     "uuid": ">=14.0.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.4",
     "brace-expansion": ">=5.0.12",
     "socket.io-parser": ">=4.2.7",
     "body-parser": ">=2.4.0",
